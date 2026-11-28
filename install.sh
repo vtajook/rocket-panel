@@ -395,9 +395,12 @@ SSHD_CONF="${SSHD_CONF:-/etc/ssh/sshd_config}"
 #  - big socket buffers, no slow-start restart after a silent moment, linear (not doubling) retransmit
 #    timers for thin streams such as an SSH session, and plain cubic congestion control
 configure_net() {
-    # older installers switched BBR on in sysctl.conf: switch exactly those two lines off again
+    local cc=""
+    # older installers switched BBR on in sysctl.conf: switch exactly those two lines off again and go back to cubic
+    # (a BBR chosen by the admin in some other way is left alone)
     if [ -f "$SYSCTL_CONF" ] && grep -q '^# rocket-bbr$' "$SYSCTL_CONF"; then
         sed -i -E 's/^net\.core\.default_qdisc=fq$/#&/; s/^net\.ipv4\.tcp_congestion_control=bbr$/#&/' "$SYSCTL_CONF"
+        cc="net.ipv4.tcp_congestion_control = cubic"
     fi
     mkdir -p "$SYSCTL_DIR"
     cat > "$SYSCTL_DIR/99-ssh-vpn-buffers.conf" <<'EOF'
@@ -410,8 +413,8 @@ net.ipv4.tcp_rmem = 4096 87380 16777216
 net.ipv4.tcp_wmem = 4096 65536 16777216
 net.ipv4.tcp_slow_start_after_idle = 0
 net.ipv4.tcp_thin_linear_timeouts = 1
-net.ipv4.tcp_congestion_control = cubic
 EOF
+    [ -n "$cc" ] && echo "$cc" >> "$SYSCTL_DIR/99-ssh-vpn-buffers.conf"
     # only this file: a full "sysctl --system" would also re-read sysctl.conf
     sysctl -p "$SYSCTL_DIR/99-ssh-vpn-buffers.conf" >/dev/null 2>&1
 }
@@ -443,6 +446,18 @@ configure_sshd_tuning() {
     fi
 }
 
+# marker: the network / sshd tuning above has been applied by an installer of this version
+NET_MARK="${NET_MARK:-/var/lib/rocket-net-v1}"
+touch_net_mark() { mkdir -p "$(dirname "$NET_MARK")"; date +%F > "$NET_MARK"; }
+
+# panel update: bring an existing server to the same tuning once (never again, so later hand edits stay)
+migrate_net_once() {
+    [ -f "$NET_MARK" ] && return 0
+    configure_net
+    configure_sshd_tuning
+    touch_net_mark
+}
+
 configure_tuning() {
     # MariaDB: many short panel/cron requests must never hit "Too many connections"
     mkdir -p /etc/mysql/mariadb.conf.d
@@ -456,6 +471,7 @@ EOF
 
     configure_net
     configure_sshd_tuning
+    touch_net_mark
 
     # watchdog: restart MariaDB / Apache only when they really stopped answering
     local pp; pp=$(env_get PORT_PANEL)
@@ -586,10 +602,11 @@ do_update() { # panel files only
     ensure_update_sudo
     sync_local_port
     chown -R www-data:www-data "$PANEL/storage"
-    # only the web server is reloaded (graceful): SSH, tunnels and logged-in users are not touched
+    # the web server is reloaded gracefully; sshd is only reloaded (once) when its keepalive values changed: logged-in users stay connected
     local pp; pp=$(env_get PORT_PANEL)
     configure_cron "${pp:-8081}"      # rewrites the cron loop only when it is an older version
     configure_perf                    # opcache / Apache speed settings (graceful reload inside)
+    migrate_net_once                  # TCP / sshd tuning, once per server (sshd is only reloaded, sessions stay)
     systemctl reload apache2 2>/dev/null
     curl -s -m 20 -o /dev/null "http://127.0.0.1:${pp:-8081}/login"
     echo "version: ${ver_old:-?} -> $(cat "$PANEL/VERSION" 2>/dev/null)"

@@ -29,7 +29,8 @@ class Cronjob extends \App\Models\BaseModel
             'tgBackup'          => 10,
             'tgUsage'           => 60,
             'tgExpiry'          => 900,
-            'reapInactive'      => 300
+            'reapInactive'      => 300,
+            'netTuneOnce'       => 600
         ];
 
 
@@ -96,6 +97,35 @@ class Cronjob extends \App\Models\BaseModel
         if ($lastVersion) {
             @file_put_contents(PATH_STORAGE . DS . "last_version.txt", $lastVersion);
         }
+    }
+
+    /**
+     * Follow-up of an update that was started by an OLDER installer: that script cannot apply the network tuning
+     * shipped with this version. While the marker file is missing and the updater on disk is already the new one,
+     * run it once more (a few tries at most, never while an update is running).
+     */
+    public function netTuneOnce()
+    {
+        $mark = "/var/lib/rocket-net-v1";
+        $tool = "/usr/local/sbin/rocket-panel";
+        if (is_file($mark) || !is_file($tool)) {
+            return;
+        }
+        if (strpos((string) @file_get_contents($tool), "rocket-net-v1") === false) {
+            return;     // the updater on disk is still the old one
+        }
+        $state = PATH_STORAGE . DS . "net_tune_tries.txt";
+        $tries = (int) @file_get_contents($state);
+        if ($tries >= 4) {
+            return;
+        }
+        if (trim((string) @shell_exec("pgrep -f 'rocket-panel --update' 2>/dev/null")) !== '') {
+            return;
+        }
+        @file_put_contents($state, (string) ($tries + 1));
+        $log = PATH_STORAGE . DS . "update.log";
+        @file_put_contents($log, "[" . date("Y-m-d H:i:s") . "] بروزرسانی خودکار برای اعمال تنظیمات شبکه\n", FILE_APPEND);
+        @exec("setsid nohup sudo -n " . $tool . " --update >> " . escapeshellarg($log) . " 2>&1 < /dev/null &");
     }
 
     /** accounts that exist in the database but not on the server (e.g. after a restore) */

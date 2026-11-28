@@ -387,6 +387,62 @@ EOF
 }
 
 # ---------------------------------------------------------------- stability defaults
+SYSCTL_CONF="${SYSCTL_CONF:-/etc/sysctl.conf}"
+SYSCTL_DIR="${SYSCTL_DIR:-/etc/sysctl.d}"
+SSHD_CONF="${SSHD_CONF:-/etc/ssh/sshd_config}"
+
+# TCP settings for SSH tunnels over lossy mobile networks (tried on a live server; BBR is not used):
+#  - big socket buffers, no slow-start restart after a silent moment, linear (not doubling) retransmit
+#    timers for thin streams such as an SSH session, and plain cubic congestion control
+configure_net() {
+    # older installers switched BBR on in sysctl.conf: switch exactly those two lines off again
+    if [ -f "$SYSCTL_CONF" ] && grep -q '^# rocket-bbr$' "$SYSCTL_CONF"; then
+        sed -i -E 's/^net\.core\.default_qdisc=fq$/#&/; s/^net\.ipv4\.tcp_congestion_control=bbr$/#&/' "$SYSCTL_CONF"
+    fi
+    mkdir -p "$SYSCTL_DIR"
+    cat > "$SYSCTL_DIR/99-ssh-vpn-buffers.conf" <<'EOF'
+# Rocket: SSH tunnels over lossy mobile networks
+net.core.rmem_default = 262144
+net.core.wmem_default = 262144
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
+net.ipv4.tcp_rmem = 4096 87380 16777216
+net.ipv4.tcp_wmem = 4096 65536 16777216
+net.ipv4.tcp_slow_start_after_idle = 0
+net.ipv4.tcp_thin_linear_timeouts = 1
+net.ipv4.tcp_congestion_control = cubic
+EOF
+    # only this file: a full "sysctl --system" would also re-read sysctl.conf
+    sysctl -p "$SYSCTL_DIR/99-ssh-vpn-buffers.conf" >/dev/null 2>&1
+}
+
+# sshd: survive reconnect storms (MaxStartups, LoginGraceTime) and free really dead sessions without cutting
+# sessions that are only stalled for a while (ClientAlive: 60 s x 10 = 10 minutes without any answer)
+configure_sshd_tuning() {
+    local changed=0
+    if ! grep -q "^# rocket-ssh-tuning" "$SSHD_CONF"; then
+        cp -a "$SSHD_CONF" "$SSHD_CONF.rocket-tuning.bak"
+        sed -i -E '/^[[:space:]]*(MaxStartups|LoginGraceTime|ClientAliveInterval|ClientAliveCountMax)[[:space:]]/d' "$SSHD_CONF"
+        { printf "# rocket-ssh-tuning\nMaxStartups 2000:30:4000\nLoginGraceTime 20\nClientAliveInterval 60\nClientAliveCountMax 10\n\n"; cat "$SSHD_CONF"; } > "$SSHD_CONF.new"
+        cat "$SSHD_CONF.new" > "$SSHD_CONF"
+        rm -f "$SSHD_CONF.new"
+        changed=1
+    elif grep -qE '^ClientAliveInterval 15$' "$SSHD_CONF" && grep -qE '^ClientAliveCountMax 3$' "$SSHD_CONF"; then
+        # the old 15 s x 3 values cut sessions that were only silent for 45 s: relax them (any other value is left alone)
+        cp -a "$SSHD_CONF" "$SSHD_CONF.rocket-tuning.bak"
+        sed -i -E 's/^ClientAliveInterval 15$/ClientAliveInterval 60/; s/^ClientAliveCountMax 3$/ClientAliveCountMax 10/' "$SSHD_CONF"
+        changed=1
+    fi
+    if [ "$changed" = 1 ]; then
+        if sshd -t; then
+            systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
+        else
+            red "sshd test failed, restoring"
+            cp -f "$SSHD_CONF.rocket-tuning.bak" "$SSHD_CONF"
+        fi
+    fi
+}
+
 configure_tuning() {
     # MariaDB: many short panel/cron requests must never hit "Too many connections"
     mkdir -p /etc/mysql/mariadb.conf.d
@@ -398,26 +454,8 @@ interactive_timeout = 120
 EOF
     mysql -e "SET GLOBAL max_connections=500; SET GLOBAL wait_timeout=120; SET GLOBAL interactive_timeout=120;" 2>/dev/null
 
-    # BBR
-    if ! grep -q "rocket-bbr" /etc/sysctl.conf 2>/dev/null; then
-        printf "\n# rocket-bbr\nnet.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n" >> /etc/sysctl.conf
-        sysctl -p >/dev/null 2>&1
-    fi
-
-    # sshd: survive reconnect storms and free dead sessions quickly (reload keeps current connections)
-    if ! grep -q "^# rocket-ssh-tuning" /etc/ssh/sshd_config; then
-        cp -a /etc/ssh/sshd_config /etc/ssh/sshd_config.rocket-tuning.bak
-        sed -i -E '/^[[:space:]]*(MaxStartups|LoginGraceTime|ClientAliveInterval|ClientAliveCountMax)[[:space:]]/d' /etc/ssh/sshd_config
-        { printf "# rocket-ssh-tuning\nMaxStartups 2000:30:4000\nLoginGraceTime 20\nClientAliveInterval 15\nClientAliveCountMax 3\n\n"; cat /etc/ssh/sshd_config; } > /tmp/sshd_new
-        cat /tmp/sshd_new > /etc/ssh/sshd_config
-        rm -f /tmp/sshd_new
-        if sshd -t; then
-            systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
-        else
-            red "sshd test failed, restoring"
-            cp -f /etc/ssh/sshd_config.rocket-tuning.bak /etc/ssh/sshd_config
-        fi
-    fi
+    configure_net
+    configure_sshd_tuning
 
     # watchdog: restart MariaDB / Apache only when they really stopped answering
     local pp; pp=$(env_get PORT_PANEL)

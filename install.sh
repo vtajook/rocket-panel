@@ -420,20 +420,20 @@ EOF
 }
 
 # sshd: survive reconnect storms (MaxStartups, LoginGraceTime) and free really dead sessions without cutting
-# sessions that are only stalled for a while (ClientAlive: 60 s x 10 = 10 minutes without any answer)
+# sessions that are only stalled for a while (ClientAlive: 30 s x 4 = 2 minutes without any answer)
 configure_sshd_tuning() {
     local changed=0
     if ! grep -q "^# rocket-ssh-tuning" "$SSHD_CONF"; then
         cp -a "$SSHD_CONF" "$SSHD_CONF.rocket-tuning.bak"
         sed -i -E '/^[[:space:]]*(MaxStartups|LoginGraceTime|ClientAliveInterval|ClientAliveCountMax)[[:space:]]/d' "$SSHD_CONF"
-        { printf "# rocket-ssh-tuning\nMaxStartups 2000:30:4000\nLoginGraceTime 20\nClientAliveInterval 60\nClientAliveCountMax 10\n\n"; cat "$SSHD_CONF"; } > "$SSHD_CONF.new"
+        { printf "# rocket-ssh-tuning\nMaxStartups 2000:30:4000\nLoginGraceTime 20\nClientAliveInterval 30\nClientAliveCountMax 4\n\n"; cat "$SSHD_CONF"; } > "$SSHD_CONF.new"
         cat "$SSHD_CONF.new" > "$SSHD_CONF"
         rm -f "$SSHD_CONF.new"
         changed=1
     elif grep -qE '^ClientAliveInterval 15$' "$SSHD_CONF" && grep -qE '^ClientAliveCountMax 3$' "$SSHD_CONF"; then
-        # the old 15 s x 3 values cut sessions that were only silent for 45 s: relax them (any other value is left alone)
+        # the old 15 s x 3 values cut sessions that were only silent for 45 s: 30 s x 4 (any other value is left alone)
         cp -a "$SSHD_CONF" "$SSHD_CONF.rocket-tuning.bak"
-        sed -i -E 's/^ClientAliveInterval 15$/ClientAliveInterval 60/; s/^ClientAliveCountMax 3$/ClientAliveCountMax 10/' "$SSHD_CONF"
+        sed -i -E 's/^ClientAliveInterval 15$/ClientAliveInterval 30/; s/^ClientAliveCountMax 3$/ClientAliveCountMax 4/' "$SSHD_CONF"
         changed=1
     fi
     if [ "$changed" = 1 ]; then
@@ -478,6 +478,24 @@ configure_quic_block() {
 migrate_quic_once() {
     [ -f "$QUIC_MARK" ] && return 0
     configure_quic_block
+}
+
+# 2.5.30: servers that got 60 s x 10 from 2.5.28/2.5.29 keep a dead (half-open) session for 10 minutes, and the
+# panel's "extra connections" rule then counts that ghost as the oldest one: bring exactly those values to 30 s x 4, once
+KA_MARK="${KA_MARK:-/var/lib/rocket-ka-v1}"
+migrate_ka_once() {
+    [ -f "$KA_MARK" ] && return 0
+    if grep -qE '^ClientAliveInterval 60$' "$SSHD_CONF" && grep -qE '^ClientAliveCountMax 10$' "$SSHD_CONF"; then
+        cp -a "$SSHD_CONF" "$SSHD_CONF.rocket-ka.bak"
+        sed -i -E 's/^ClientAliveInterval 60$/ClientAliveInterval 30/; s/^ClientAliveCountMax 10$/ClientAliveCountMax 4/' "$SSHD_CONF"
+        if sshd -t; then
+            systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
+        else
+            red "sshd test failed, restoring"
+            cp -f "$SSHD_CONF.rocket-ka.bak" "$SSHD_CONF"
+        fi
+    fi
+    mkdir -p "$(dirname "$KA_MARK")"; date +%F > "$KA_MARK"
 }
 
 configure_tuning() {
@@ -554,6 +572,7 @@ do_install() {
     configure_cron "$pp"
     configure_tuning
     configure_quic_block
+    mkdir -p "$(dirname "$KA_MARK")"; date +%F > "$KA_MARK"
     configure_perf
     timedatectl set-timezone Asia/Tehran >/dev/null 2>&1
     rm -rf "$TMP"
@@ -631,6 +650,7 @@ do_update() { # panel files only
     configure_perf                    # opcache / Apache speed settings (graceful reload inside)
     migrate_net_once                  # TCP / sshd tuning, once per server (sshd is only reloaded, sessions stay)
     migrate_quic_once                 # UDP/443 (QUIC) not forwarded by udpgw, once per server (no restart)
+    migrate_ka_once                   # dead sessions are cut after 2 minutes instead of 10 (sshd reload only)
     systemctl reload apache2 2>/dev/null
     curl -s -m 20 -o /dev/null "http://127.0.0.1:${pp:-8081}/login"
     echo "version: ${ver_old:-?} -> $(cat "$PANEL/VERSION" 2>/dev/null)"

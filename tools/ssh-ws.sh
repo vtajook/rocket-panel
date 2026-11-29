@@ -4,6 +4,8 @@
 #
 #   bash ssh-ws.sh your.domain.com     install (the domain's A record must already point to this server)
 #   bash ssh-ws.sh --adduser [name]    add one more SSH user with a random password (prints ready-to-copy values)
+#   bash ssh-ws.sh --harden            secret path (probes get a plain 404 page) + TLS 1.3 only; prints the new payload
+#   bash ssh-ws.sh --loosen            back to the open /ws path and TLS 1.2+1.3
 #   bash ssh-ws.sh --check             status + a real end-to-end test
 #   bash ssh-ws.sh --remove            undo everything (nginx stays installed, its default site comes back)
 #
@@ -25,16 +27,16 @@ BPORT=10015
 say() { printf '%s\n' "$*"; }
 
 e2e_test() {   # $1 = domain, $2 = tls|plain
-    python3 - "$1" "$2" <<'PYEOF'
+    python3 - "$1" "$2" "$(cat "$STATE/path" 2>/dev/null || echo /ws)" <<'PYEOF'
 import socket, ssl, sys
-host, mode = sys.argv[1], sys.argv[2]
+host, mode, path = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     raw = socket.create_connection((host, 443 if mode == "tls" else 80), 8)
     if mode == "tls":
         ctx = ssl.create_default_context()
         raw = ctx.wrap_socket(raw, server_hostname=host)
     raw.settimeout(8)
-    raw.sendall(("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" % host).encode())
+    raw.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" % (path, host)).encode())
     buf = b""
     while b"\r\n\r\n" not in buf:
         d = raw.recv(4096)
@@ -66,7 +68,7 @@ enable_password_login() {   # password login only for members of the wsusers gro
 }
 
 print_values() {   # $1 user  $2 password
-    local D; D=$(cat "$STATE/domain")
+    local D P; D=$(cat "$STATE/domain"); P=$(cat "$STATE/path" 2>/dev/null || echo /ws)
     say ""
     say "---- values for NetMod / HTTP Custom (SSH + WebSocket) ----"
     say "server / host : $D"
@@ -74,8 +76,8 @@ print_values() {   # $1 user  $2 password
     say "plain port    : 80"
     say "SSH user      : $1"
     say "SSH password  : $2"
-    say "path          : /ws"
-    say "payload       : GET /ws HTTP/1.1[crlf]Host: $D[crlf]Upgrade: websocket[crlf][crlf]"
+    say "path          : $P"
+    say "payload       : GET $P HTTP/1.1[crlf]Host: $D[crlf]Upgrade: websocket[crlf][crlf]"
     say "-----------------------------------------------------------"
 }
 
@@ -123,6 +125,52 @@ case "${1:-}" in
     id "$TESTUSER" >/dev/null 2>&1 && usermod -aG "$GROUP" "$TESTUSER" >/dev/null 2>&1
     print_values "$U" "$PW"
     say "remove only this user: userdel -r $U     remove everything: bash ssh-ws.sh --remove"
+    exit 0 ;;
+--harden)
+    [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+    [ -f "$STATE/domain" ] || { say "not installed yet: run the install first"; exit 1; }
+    [ -f "$STATE/snippet.orig" ] || cp "$SNIP" "$STATE/snippet.orig"
+    [ -f "$STATE/nginx.orig" ] || cp "$NGX" "$STATE/nginx.orig"
+    SECRET="/$(tr -dc 'a-z0-9' </dev/urandom | head -c 12)"
+    cat > "$SNIP" <<EOF
+# only this secret path, and only with a websocket upgrade, reaches the bridge; everything else is a normal website
+location = $SECRET {
+    if (\$http_upgrade !~* websocket) { return 404; }
+    proxy_pass http://127.0.0.1:$BPORT;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host \$host;
+    proxy_read_timeout 1d;
+    proxy_send_timeout 1d;
+    proxy_buffering off;
+    proxy_request_buffering off;
+}
+location / {
+    root /var/www/html;
+    index index.html;
+}
+EOF
+    sed -i 's/ssl_protocols TLSv1.2 TLSv1.3;/ssl_protocols TLSv1.3;/' "$NGX"
+    if ! nginx -t >/dev/null 2>&1; then
+        say "nginx config test failed. Going back."; cp "$STATE/snippet.orig" "$SNIP"; cp "$STATE/nginx.orig" "$NGX"; nginx -t 2>&1 | tail -3; exit 1
+    fi
+    echo "$SECRET" > "$STATE/path"
+    systemctl reload nginx
+    sleep 1
+    say "end-to-end TLS 443: $(e2e_test "$(cat "$STATE/domain")" tls)"
+    print_values "<same user>" "<same password>"
+    say "Only the payload changed (path). Re-export the link from NetMod once and use it as the new template."
+    say "Port 80 carries the same secret path without TLS (the SSH banner is visible there): give customers 443 only."
+    say "back to the open version: bash ssh-ws.sh --loosen"
+    exit 0 ;;
+--loosen)
+    [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+    [ -f "$STATE/snippet.orig" ] || { say "nothing to undo"; exit 0; }
+    cp "$STATE/snippet.orig" "$SNIP"; cp "$STATE/nginx.orig" "$NGX"
+    rm -f "$STATE/path" "$STATE/snippet.orig" "$STATE/nginx.orig"
+    nginx -t >/dev/null 2>&1 && systemctl reload nginx
+    say "back to the open /ws path and TLS 1.2+1.3"
     exit 0 ;;
 --check)
     D=$(cat "$STATE/domain" 2>/dev/null)

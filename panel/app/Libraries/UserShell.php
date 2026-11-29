@@ -458,7 +458,9 @@ class UserShell
         self::safeName($username);
         $addUserCommand = "sudo adduser $username --force-badname --shell /usr/sbin/nologin &";
         $setPasswordCommand = self::passwordCommand($username, $password);
-        $fullCommand = "$addUserCommand\nwait\n$setPasswordCommand";
+        // a leftover group with the same name (an earlier half-made account) makes adduser refuse: join that group instead
+        $retryCommand = "grep -q '^{$username}:' /etc/passwd || sudo adduser $username --force-badname --ingroup $username --shell /usr/sbin/nologin --disabled-password --gecos '' </dev/null";
+        $fullCommand = "$addUserCommand\nwait\n$retryCommand\n$setPasswordCommand";
 
         self::shellExec($fullCommand);
     }

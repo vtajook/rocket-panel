@@ -106,15 +106,14 @@ class Cronjob extends \App\Models\BaseModel
      */
     public function netTuneOnce()
     {
-        $mark = "/var/lib/rocket-net-v1";
         $tool = "/usr/local/sbin/rocket-panel";
-        if (is_file($mark) || !is_file($tool)) {
+        if ((is_file("/var/lib/rocket-net-v1") && is_file("/var/lib/rocket-quic-v1")) || !is_file($tool)) {
             return;
         }
-        if (strpos((string) @file_get_contents($tool), "rocket-net-v1") === false) {
+        if (strpos((string) @file_get_contents($tool), "rocket-quic-v1") === false) {
             return;     // the updater on disk is still the old one
         }
-        $state = PATH_STORAGE . DS . "net_tune_tries.txt";
+        $state = PATH_STORAGE . DS . "net_tune_tries_v2.txt";
         $tries = (int) @file_get_contents($state);
         if ($tries >= 4) {
             return;

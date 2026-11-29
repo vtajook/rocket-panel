@@ -458,6 +458,28 @@ migrate_net_once() {
     touch_net_mark
 }
 
+# QUIC (UDP 443) through udpgw: measured on a live server it was 99% of all UDP and kept the single-threaded
+# udpgw at 100% of one core (load 10 -> 1.4 after blocking it). Apps fall back to TCP on their own.
+QUIC_MARK="${QUIC_MARK:-/var/lib/rocket-quic-v1}"
+QUIC_RULE="OUTPUT -p udp --dport 443 -m owner --uid-owner videocall -j REJECT"
+configure_quic_block() {
+    command -v iptables >/dev/null 2>&1 || return 0
+    id videocall >/dev/null 2>&1 || return 0
+    [ -f /etc/systemd/system/videocall.service ] || return 0
+    mkdir -p /etc/systemd/system/videocall.service.d
+    printf '[Service]\nExecStartPre=+/bin/sh -c "iptables -C %s || iptables -I %s"\n' "$QUIC_RULE" "$QUIC_RULE" \
+        > /etc/systemd/system/videocall.service.d/quic.conf
+    systemctl daemon-reload
+    iptables -C $QUIC_RULE 2>/dev/null || iptables -I $QUIC_RULE
+    mkdir -p "$(dirname "$QUIC_MARK")"; date +%F > "$QUIC_MARK"
+}
+
+# panel update: once per server (a later hand removal of the rule / drop-in stays removed)
+migrate_quic_once() {
+    [ -f "$QUIC_MARK" ] && return 0
+    configure_quic_block
+}
+
 configure_tuning() {
     # MariaDB: many short panel/cron requests must never hit "Too many connections"
     mkdir -p /etc/mysql/mariadb.conf.d
@@ -531,6 +553,7 @@ do_install() {
     install_udpgw "$up"
     configure_cron "$pp"
     configure_tuning
+    configure_quic_block
     configure_perf
     timedatectl set-timezone Asia/Tehran >/dev/null 2>&1
     rm -rf "$TMP"
@@ -607,6 +630,7 @@ do_update() { # panel files only
     configure_cron "${pp:-8081}"      # rewrites the cron loop only when it is an older version
     configure_perf                    # opcache / Apache speed settings (graceful reload inside)
     migrate_net_once                  # TCP / sshd tuning, once per server (sshd is only reloaded, sessions stay)
+    migrate_quic_once                 # UDP/443 (QUIC) not forwarded by udpgw, once per server (no restart)
     systemctl reload apache2 2>/dev/null
     curl -s -m 20 -o /dev/null "http://127.0.0.1:${pp:-8081}/login"
     echo "version: ${ver_old:-?} -> $(cat "$PANEL/VERSION" 2>/dev/null)"

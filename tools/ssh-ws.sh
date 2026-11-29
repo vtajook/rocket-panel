@@ -8,6 +8,7 @@
 #   bash ssh-ws.sh --loosen            back to the open /ws path and TLS 1.2+1.3
 #   bash ssh-ws.sh --record            start a background recorder of the TCP health of every client connection on 443
 #   bash ssh-ws.sh --record-show [N]   print the last N recorder lines (default 80)   --record-stop  stop it
+#   bash ssh-ws.sh --shape on|off      randomize the packet sizes/timing the server sends back (experimental)
 #   bash ssh-ws.sh --check             status + a real end-to-end test
 #   bash ssh-ws.sh --remove            undo everything (nginx stays installed, its default site comes back)
 #
@@ -81,6 +82,85 @@ print_values() {   # $1 user  $2 password
     say "path          : $P"
     say "payload       : GET $P HTTP/1.1[crlf]Host: $D[crlf]Upgrade: websocket[crlf][crlf]"
     say "-----------------------------------------------------------"
+}
+
+write_bridge() {
+    cat > "$BRIDGE" <<'PYEOF'
+#!/usr/bin/env python3
+import asyncio, base64, hashlib, os, random
+
+LISTEN = ("127.0.0.1", int(os.environ.get("WSB_PORT", "10015")))
+TARGET = ("127.0.0.1", int(os.environ.get("WSB_TARGET", "22")))
+SHAPE = os.environ.get("WSB_SHAPE", "0") == "1"
+GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+async def pipe(r, w, shape=False):
+    first = True
+    try:
+        while True:
+            d = await r.read(65536)
+            if not d:
+                break
+            if shape:
+                # server -> phone only: random chunk sizes (the very first bytes, the SSH banner and key exchange,
+                # are cut into small random pieces too), and now and then a tiny pause, so the size/timing
+                # pattern of the stream is not the fixed fingerprint of an SSH session
+                i = 0
+                while i < len(d):
+                    n = random.randint(40, 300) if first else (random.choice((random.randint(100, 700), random.randint(700, 1400), random.randint(1400, 5000))))
+                    w.write(d[i:i + n])
+                    await w.drain()
+                    i += n
+                    if first or random.random() < 0.12:
+                        await asyncio.sleep(random.uniform(0.0005, 0.004))
+                first = False
+            else:
+                w.write(d)
+                await w.drain()
+    except Exception:
+        pass
+    finally:
+        try:
+            w.close()
+        except Exception:
+            pass
+
+
+async def handle(cr, cw):
+    try:
+        head = await asyncio.wait_for(cr.readuntil(b"\r\n\r\n"), 10)
+    except Exception:
+        cw.close()
+        return
+    key = b""
+    for line in head.split(b"\r\n"):
+        if line.lower().startswith(b"sec-websocket-key:"):
+            key = line.split(b":", 1)[1].strip()
+    resp = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    if key:
+        resp += b"Sec-WebSocket-Accept: " + base64.b64encode(hashlib.sha1(key + GUID).digest()) + b"\r\n"
+    resp += b"\r\n"
+    try:
+        ur, uw = await asyncio.open_connection(*TARGET)
+    except Exception:
+        cw.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+        cw.close()
+        return
+    cw.write(resp)
+    await cw.drain()
+    await asyncio.gather(pipe(cr, uw), pipe(ur, cw, SHAPE))
+
+
+async def main():
+    srv = await asyncio.start_server(handle, *LISTEN)
+    async with srv:
+        await srv.serve_forever()
+
+
+asyncio.run(main())
+PYEOF
+    chmod 755 "$BRIDGE"
 }
 
 remove_all() {
@@ -214,6 +294,22 @@ RECEOF
     systemctl stop ws-ss-rec.service >/dev/null 2>&1
     say "recorder stopped (the log file /var/log/ws-ss.log stays)"
     exit 0 ;;
+--shape)
+    [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+    [ -f "$UNIT" ] || { say "not installed yet: run the install first"; exit 1; }
+    case "${2:-}" in
+    on|off) ;;
+    *) say "usage: bash ssh-ws.sh --shape on|off"; exit 1 ;;
+    esac
+    write_bridge
+    sed -i '/^Environment=WSB_SHAPE=/d' "$UNIT"
+    if [ "$2" = on ]; then sed -i '/^Environment=WSB_TARGET=/a Environment=WSB_SHAPE=1' "$UNIT"; fi
+    systemctl daemon-reload
+    systemctl restart ssh-ws-bridge.service
+    sleep 1
+    say "shaping: $2   (the phone's connection restarts once)"
+    say "end-to-end TLS 443: $(e2e_test "$(cat "$STATE/domain")" tls)"
+    exit 0 ;;
 --check)
     D=$(cat "$STATE/domain" 2>/dev/null)
     [ -n "$D" ] || { say "not installed"; exit 0; }
@@ -256,66 +352,7 @@ mkdir -p "$STATE" /var/www/html /etc/nginx/snippets
 echo "$DOMAIN" > "$STATE/domain"
 
 # 3) the bridge: HTTP upgrade -> 101 -> raw bytes to sshd
-cat > "$BRIDGE" <<'PYEOF'
-#!/usr/bin/env python3
-import asyncio, base64, hashlib, os
-
-LISTEN = ("127.0.0.1", int(os.environ.get("WSB_PORT", "10015")))
-TARGET = ("127.0.0.1", int(os.environ.get("WSB_TARGET", "22")))
-GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-
-
-async def pipe(r, w):
-    try:
-        while True:
-            d = await r.read(65536)
-            if not d:
-                break
-            w.write(d)
-            await w.drain()
-    except Exception:
-        pass
-    finally:
-        try:
-            w.close()
-        except Exception:
-            pass
-
-
-async def handle(cr, cw):
-    try:
-        head = await asyncio.wait_for(cr.readuntil(b"\r\n\r\n"), 10)
-    except Exception:
-        cw.close()
-        return
-    key = b""
-    for line in head.split(b"\r\n"):
-        if line.lower().startswith(b"sec-websocket-key:"):
-            key = line.split(b":", 1)[1].strip()
-    resp = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-    if key:
-        resp += b"Sec-WebSocket-Accept: " + base64.b64encode(hashlib.sha1(key + GUID).digest()) + b"\r\n"
-    resp += b"\r\n"
-    try:
-        ur, uw = await asyncio.open_connection(*TARGET)
-    except Exception:
-        cw.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-        cw.close()
-        return
-    cw.write(resp)
-    await cw.drain()
-    await asyncio.gather(pipe(cr, uw), pipe(ur, cw))
-
-
-async def main():
-    srv = await asyncio.start_server(handle, *LISTEN)
-    async with srv:
-        await srv.serve_forever()
-
-
-asyncio.run(main())
-PYEOF
-chmod 755 "$BRIDGE"
+write_bridge
 
 cat > "$UNIT" <<EOF
 [Unit]

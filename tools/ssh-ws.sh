@@ -1,0 +1,302 @@
+#!/bin/bash
+# ssh-ws: SSH over WebSocket (+TLS on 443) on a clean Ubuntu/Debian server. Separate test project, not part of
+# the Rocket panel installer.
+#
+#   bash ssh-ws.sh your.domain.com     install (the domain's A record must already point to this server)
+#   bash ssh-ws.sh --check             status + a real end-to-end test
+#   bash ssh-ws.sh --remove            undo everything (nginx stays installed, its default site comes back)
+#
+# What it builds:  client --TLS 443 (or plain 80)--> nginx --> small bridge (127.0.0.1:10015) --> sshd (22)
+# nginx serves a normal web page on every path; a request carrying "Upgrade: websocket" (any path) is handed to the
+# bridge, which answers "101 Switching Protocols" and then carries the raw SSH stream, the way NetMod and
+# HTTP Custom "SSH + WebSocket / payload" modes expect it.
+set -u
+
+STATE=/etc/ssh-ws
+BRIDGE=/usr/local/bin/ssh-ws-bridge
+UNIT=/etc/systemd/system/ssh-ws-bridge.service
+NGX=/etc/nginx/conf.d/ssh-ws.conf
+SNIP=/etc/nginx/snippets/ssh-ws.conf
+SSHD_DROP=/etc/ssh/sshd_config.d/99-ssh-ws-test.conf
+TESTUSER=wstest
+BPORT=10015
+say() { printf '%s\n' "$*"; }
+
+e2e_test() {   # $1 = domain, $2 = tls|plain
+    python3 - "$1" "$2" <<'PYEOF'
+import socket, ssl, sys
+host, mode = sys.argv[1], sys.argv[2]
+try:
+    raw = socket.create_connection((host, 443 if mode == "tls" else 80), 8)
+    if mode == "tls":
+        ctx = ssl.create_default_context()
+        raw = ctx.wrap_socket(raw, server_hostname=host)
+    raw.settimeout(8)
+    raw.sendall(("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" % host).encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        d = raw.recv(4096)
+        if not d:
+            break
+        buf += d
+    head, _, rest = buf.partition(b"\r\n\r\n")
+    ok101 = head.startswith(b"HTTP/1.1 101")
+    while ok101 and b"\n" not in rest:
+        d = raw.recv(4096)
+        if not d:
+            break
+        rest += d
+    print("101=%s ssh_banner=%s" % ("yes" if ok101 else "NO", "yes" if rest.startswith(b"SSH-") else "NO"))
+except Exception as e:
+    print("error: %s" % e)
+PYEOF
+}
+
+remove_all() {
+    systemctl disable --now ssh-ws-bridge.service >/dev/null 2>&1
+    rm -f "$UNIT" "$BRIDGE" "$NGX" "$SNIP"
+    if [ -f "$STATE/default-site-moved" ] && [ ! -e /etc/nginx/sites-enabled/default ]; then
+        ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default 2>/dev/null
+    fi
+    if command -v nginx >/dev/null && nginx -t >/dev/null 2>&1; then systemctl reload nginx >/dev/null 2>&1; fi
+    if id "$TESTUSER" >/dev/null 2>&1; then
+        pkill -u "$TESTUSER" >/dev/null 2>&1
+        userdel -r "$TESTUSER" >/dev/null 2>&1
+    fi
+    if [ -f "$SSHD_DROP" ]; then
+        rm -f "$SSHD_DROP"
+        systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1
+    fi
+    if [ -f "$STATE/domain" ] && command -v certbot >/dev/null; then
+        certbot delete --cert-name "$(cat "$STATE/domain")" --non-interactive >/dev/null 2>&1
+    fi
+    rm -f /etc/letsencrypt/renewal-hooks/deploy/ssh-ws-reload.sh
+    rm -rf "$STATE"
+    systemctl daemon-reload >/dev/null 2>&1
+}
+
+case "${1:-}" in
+--remove)
+    [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+    remove_all
+    say "removed: nginx config, bridge, test user and certificate are gone. (nginx itself stays installed.)"
+    exit 0 ;;
+--check)
+    D=$(cat "$STATE/domain" 2>/dev/null)
+    [ -n "$D" ] || { say "not installed"; exit 0; }
+    systemctl is-active ssh-ws-bridge.service | sed 's/^/bridge: /'
+    systemctl is-active nginx | sed 's/^/nginx:  /'
+    say "domain: $D"
+    say "end-to-end over TLS 443:  $(e2e_test "$D" tls)"
+    say "end-to-end over plain 80: $(e2e_test "$D" plain)"
+    exit 0 ;;
+esac
+
+DOMAIN="${1:-}"
+[ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+[[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,}$ ]] || { say "usage: bash ssh-ws.sh your.domain.com   (or --check / --remove)"; exit 1; }
+command -v apt-get >/dev/null || { say "this script needs Ubuntu/Debian (apt). Nothing was changed."; exit 1; }
+
+# 1) checks before anything is touched
+SERVER_IP=$(curl -4 -s -m 8 https://api.ipify.org)
+DNS_IP=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk 'NR==1{print $1}')
+if [ -z "$SERVER_IP" ] || [ "$DNS_IP" != "$SERVER_IP" ]; then
+    say "DNS does not match. $DOMAIN points to: ${DNS_IP:-nothing}, this server is: ${SERVER_IP:-unknown}."
+    say "Make the A record of $DOMAIN point to $SERVER_IP (Cloudflare: grey cloud / DNS only), wait a minute, run again. Nothing was changed."
+    exit 1
+fi
+if [ ! -d "$STATE" ]; then
+    BUSY=$(ss -ltnH '( sport = :80 or sport = :443 )' 2>/dev/null | wc -l)
+    [ "$BUSY" = 0 ] || { say "port 80 or 443 is already in use on this server. Nothing was changed."; ss -ltnp '( sport = :80 or sport = :443 )' | head -5; exit 1; }
+fi
+SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
+SSH_PORT=${SSH_PORT:-22}
+
+# 2) packages
+say "installing nginx, certbot, python3 ..."
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >/dev/null 2>&1
+apt-get install -y -qq nginx certbot python3 >/dev/null 2>&1 || { say "package install failed. Nothing else was changed."; exit 1; }
+command -v nginx >/dev/null && command -v certbot >/dev/null || { say "nginx/certbot are missing after install. Stopping."; exit 1; }
+
+mkdir -p "$STATE" /var/www/html /etc/nginx/snippets
+echo "$DOMAIN" > "$STATE/domain"
+
+# 3) the bridge: HTTP upgrade -> 101 -> raw bytes to sshd
+cat > "$BRIDGE" <<'PYEOF'
+#!/usr/bin/env python3
+import asyncio, base64, hashlib, os
+
+LISTEN = ("127.0.0.1", int(os.environ.get("WSB_PORT", "10015")))
+TARGET = ("127.0.0.1", int(os.environ.get("WSB_TARGET", "22")))
+GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+async def pipe(r, w):
+    try:
+        while True:
+            d = await r.read(65536)
+            if not d:
+                break
+            w.write(d)
+            await w.drain()
+    except Exception:
+        pass
+    finally:
+        try:
+            w.close()
+        except Exception:
+            pass
+
+
+async def handle(cr, cw):
+    try:
+        head = await asyncio.wait_for(cr.readuntil(b"\r\n\r\n"), 10)
+    except Exception:
+        cw.close()
+        return
+    key = b""
+    for line in head.split(b"\r\n"):
+        if line.lower().startswith(b"sec-websocket-key:"):
+            key = line.split(b":", 1)[1].strip()
+    resp = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    if key:
+        resp += b"Sec-WebSocket-Accept: " + base64.b64encode(hashlib.sha1(key + GUID).digest()) + b"\r\n"
+    resp += b"\r\n"
+    try:
+        ur, uw = await asyncio.open_connection(*TARGET)
+    except Exception:
+        cw.write(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+        cw.close()
+        return
+    cw.write(resp)
+    await cw.drain()
+    await asyncio.gather(pipe(cr, uw), pipe(ur, cw))
+
+
+async def main():
+    srv = await asyncio.start_server(handle, *LISTEN)
+    async with srv:
+        await srv.serve_forever()
+
+
+asyncio.run(main())
+PYEOF
+chmod 755 "$BRIDGE"
+
+cat > "$UNIT" <<EOF
+[Unit]
+Description=SSH over WebSocket bridge
+After=network.target
+
+[Service]
+Environment=WSB_PORT=$BPORT
+Environment=WSB_TARGET=$SSH_PORT
+ExecStart=$BRIDGE
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# 4) nginx: first only port 80 (needed to get the certificate), then 443 as well
+cat > "$SNIP" <<EOF
+# any path: a websocket upgrade goes to the bridge
+location /ws {
+    proxy_pass http://127.0.0.1:$BPORT;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host \$host;
+    proxy_read_timeout 1d;
+    proxy_send_timeout 1d;
+    proxy_buffering off;
+    proxy_request_buffering off;
+}
+location / {
+    if (\$http_upgrade ~* websocket) { rewrite ^ /ws last; }
+    root /var/www/html;
+    index index.html;
+}
+EOF
+[ -f /var/www/html/index.html ] && grep -q "ssh-ws" /var/www/html/index.html 2>/dev/null || cat > /var/www/html/index.html <<'EOF'
+<!doctype html><html><head><meta charset="utf-8"><title>Welcome</title></head><body><h1>Welcome</h1><p>It works.</p></body></html><!-- ssh-ws -->
+EOF
+if [ -e /etc/nginx/sites-enabled/default ]; then
+    rm -f /etc/nginx/sites-enabled/default
+    touch "$STATE/default-site-moved"
+fi
+cat > "$NGX" <<EOF
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    location /.well-known/acme-challenge/ { root /var/www/html; }
+    include $SNIP;
+}
+EOF
+nginx -t >/dev/null 2>&1 || { say "nginx config test failed. Undoing."; nginx -t 2>&1 | tail -3; remove_all; exit 1; }
+systemctl enable --now nginx >/dev/null 2>&1
+systemctl reload nginx >/dev/null 2>&1
+
+say "getting the certificate for $DOMAIN ..."
+if ! certbot certonly --webroot -w /var/www/html -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email >/tmp/ssh-ws-certbot.log 2>&1; then
+    say "certificate was not issued (see /tmp/ssh-ws-certbot.log). Undoing."; tail -5 /tmp/ssh-ws-certbot.log
+    remove_all; exit 1
+fi
+mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+printf '#!/bin/sh\nsystemctl reload nginx\n' > /etc/letsencrypt/renewal-hooks/deploy/ssh-ws-reload.sh
+chmod 755 /etc/letsencrypt/renewal-hooks/deploy/ssh-ws-reload.sh
+
+cat >> "$NGX" <<EOF
+
+server {
+    listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
+    server_name _;
+    ssl_certificate     /etc/letsencrypt/live/$DOMAIN/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/$DOMAIN/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    include $SNIP;
+}
+EOF
+nginx -t >/dev/null 2>&1 || { say "nginx config test failed after adding TLS. Undoing."; nginx -t 2>&1 | tail -3; remove_all; exit 1; }
+
+# 5) bridge up, nginx reloaded
+systemctl daemon-reload
+systemctl enable --now ssh-ws-bridge.service >/dev/null 2>&1
+systemctl reload nginx >/dev/null 2>&1
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow 80/tcp >/dev/null 2>&1; ufw allow 443/tcp >/dev/null 2>&1
+fi
+
+# 6) a test user (password login for this user only, even if the server disables it globally)
+PW=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 12)
+id "$TESTUSER" >/dev/null 2>&1 || useradd -m -s /usr/sbin/nologin "$TESTUSER"
+echo "$TESTUSER:$PW" | chpasswd
+printf 'Match User %s\n    PasswordAuthentication yes\n' "$TESTUSER" > "$SSHD_DROP"
+if sshd -t 2>/dev/null; then
+    systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1
+else
+    rm -f "$SSHD_DROP"; say "warning: could not enable password login for the test user (sshd -t failed)"
+fi
+sleep 1
+
+# 7) real end-to-end test, then the field values
+T1=$(e2e_test "$DOMAIN" tls)
+T2=$(e2e_test "$DOMAIN" plain)
+say ""
+say "end-to-end TLS 443:  $T1"
+say "end-to-end plain 80: $T2"
+case "$T1" in *"101=yes ssh_banner=yes"*) ;; *) say "the TLS test did not pass. Check with: bash ssh-ws.sh --check   Undo: bash ssh-ws.sh --remove";; esac
+say ""
+say "---- values for NetMod / HTTP Custom (SSH + WebSocket) ----"
+say "server / host : $DOMAIN"
+say "TLS port      : 443   (SNI: $DOMAIN)        plain port: 80"
+say "SSH user      : $TESTUSER"
+say "SSH password  : $PW"
+say "path          : /ws"
+say "payload       : GET /ws HTTP/1.1[crlf]Host: $DOMAIN[crlf]Upgrade: websocket[crlf][crlf]"
+say "-----------------------------------------------------------"
+say "status: bash ssh-ws.sh --check        undo: bash ssh-ws.sh --remove"

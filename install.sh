@@ -531,6 +531,14 @@ configure_sshd_lite() {
     mkdir -p "$(dirname "$LITE_MARK")"; date +%F > "$LITE_MARK"
 }
 
+# udpgw workers (one per core): the script itself writes this marker, also after --remove
+LB_MARK="${LB_MARK:-/var/lib/rocket-lb-v1}"
+migrate_lb_once() {
+    [ -f "$LB_MARK" ] && return 0
+    [ -x /usr/local/sbin/rocket-udpgw-lb ] && [ -f /etc/systemd/system/videocall.service ] || return 0
+    /usr/local/sbin/rocket-udpgw-lb || yellow "udpgw workers were not set up (single udpgw keeps working)"
+}
+
 # panel update: once per server (sshd is only reloaded: logged-in users stay, new logins are lighter)
 migrate_lite_once() {
     [ -f "$LITE_MARK" ] && return 0
@@ -613,8 +621,7 @@ do_install() {
     configure_quic_block
     mkdir -p "$(dirname "$KA_MARK")"; date +%F > "$KA_MARK"
     configure_sshd_lite
-    # fresh servers only: udpgw is single-threaded, so run one worker per core (ROCKET_NO_LB=1 skips it;
-    # undo any time with: rocket-udpgw-lb --remove). Existing servers are not touched by an update.
+    # udpgw is single-threaded: one worker per core (ROCKET_NO_LB=1 skips it; undo: rocket-udpgw-lb --remove)
     if [ -z "${ROCKET_NO_LB:-}" ] && [ -x /usr/local/sbin/rocket-udpgw-lb ]; then
         /usr/local/sbin/rocket-udpgw-lb || yellow "udpgw workers were not set up (single udpgw keeps working)"
     fi
@@ -697,6 +704,7 @@ do_update() { # panel files only
     migrate_quic_once                 # UDP/443 (QUIC) not forwarded by udpgw, once per server (no restart)
     migrate_ka_once                   # dead sessions are cut after 2 minutes instead of 10 (sshd reload only)
     migrate_lite_once                 # no PAM / logind session per login (sshd reload only)
+    migrate_lb_once                   # udpgw on every core: workers + iptables spread (no restart of udpgw, once)
     systemctl reload apache2 2>/dev/null
     curl -s -m 20 -o /dev/null "http://127.0.0.1:${pp:-8081}/login"
     echo "version: ${ver_old:-?} -> $(cat "$PANEL/VERSION" 2>/dev/null)"

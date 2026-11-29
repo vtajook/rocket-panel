@@ -12,6 +12,7 @@
 set -u
 
 BASE=7310
+LB_MARK="${LB_MARK:-/var/lib/rocket-lb-v1}"
 UD="${UNITDIR:-/etc/systemd/system}"
 UNIT="$UD/videocall.service"
 RULES="${RULES:-/usr/local/sbin/udpgw-lb-rules}"
@@ -41,6 +42,7 @@ remove_all() {
 
 if [ "${1:-}" = "--remove" ]; then
     remove_all
+    mkdir -p "$(dirname "$LB_MARK")"; date +%F > "$LB_MARK"
     echo "removed: udpgw is back to the single videocall instance on $FRONT"
     exit 0
 fi
@@ -116,4 +118,5 @@ for i in $(seq 0 $((N - 1))); do
     printf 'worker %s: %s\n' "$((BASE + i))" "$(systemctl is-active "udpgw-w@$((BASE + i))")"
 done
 iptables -t nat -L OUTPUT -n | grep -c UDPGW_LB | sed 's/^/front rule present: /'
+mkdir -p "$(dirname "$LB_MARK")"; date +%F > "$LB_MARK"
 echo "undo any time:  bash udpgw-lb.sh --remove"

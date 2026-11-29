@@ -498,6 +498,44 @@ migrate_ka_once() {
     mkdir -p "$(dirname "$KA_MARK")"; date +%F > "$KA_MARK"
 }
 
+# 2.5.33: no PAM / logind session per SSH login. Measured on a live server with ~200 users: UsePAM yes meant one
+# systemd "user@" service + (sd-pam) per account (191 of them, ~3 GB RAM) and a busy journal (~0.9 GB); the panel
+# never reads auth.log, and expiry is done by removing the account, so PAM account checks are not needed.
+LITE_MARK="${LITE_MARK:-/var/lib/rocket-lite-v1}"
+SSHD_DROP="${SSHD_DROP:-/etc/ssh/sshd_config.d}"
+configure_sshd_lite() {
+    local lines="UsePAM no\nLogLevel ERROR\nUseDNS no\nGSSAPIAuthentication no\n" drop="$SSHD_DROP/00-rocket-lite.conf" changed=0
+    if grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$SSHD_CONF"; then
+        mkdir -p "$SSHD_DROP"
+        printf "# rocket: no PAM session per login (less CPU / RAM)\n$lines" > "$drop"
+        changed=1
+    elif ! grep -q "^# rocket-ssh-lite" "$SSHD_CONF"; then
+        cp -a "$SSHD_CONF" "$SSHD_CONF.rocket-lite.bak"
+        sed -i -E '/^[[:space:]]*(UsePAM|LogLevel|UseDNS|GSSAPIAuthentication)[[:space:]]/d' "$SSHD_CONF"
+        { printf "# rocket-ssh-lite\n$lines\n"; cat "$SSHD_CONF"; } > "$SSHD_CONF.new"
+        cat "$SSHD_CONF.new" > "$SSHD_CONF"
+        rm -f "$SSHD_CONF.new"
+        changed=1
+    fi
+    if [ "$changed" = 1 ]; then
+        if sshd -t; then
+            systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
+        else
+            red "sshd test failed, restoring"
+            rm -f "$drop"
+            [ -f "$SSHD_CONF.rocket-lite.bak" ] && cp -f "$SSHD_CONF.rocket-lite.bak" "$SSHD_CONF"
+            return 1
+        fi
+    fi
+    mkdir -p "$(dirname "$LITE_MARK")"; date +%F > "$LITE_MARK"
+}
+
+# panel update: once per server (sshd is only reloaded: logged-in users stay, new logins are lighter)
+migrate_lite_once() {
+    [ -f "$LITE_MARK" ] && return 0
+    configure_sshd_lite
+}
+
 configure_tuning() {
     # MariaDB: many short panel/cron requests must never hit "Too many connections"
     mkdir -p /etc/mysql/mariadb.conf.d
@@ -573,6 +611,7 @@ do_install() {
     configure_tuning
     configure_quic_block
     mkdir -p "$(dirname "$KA_MARK")"; date +%F > "$KA_MARK"
+    configure_sshd_lite
     configure_perf
     timedatectl set-timezone Asia/Tehran >/dev/null 2>&1
     rm -rf "$TMP"
@@ -651,6 +690,7 @@ do_update() { # panel files only
     migrate_net_once                  # TCP / sshd tuning, once per server (sshd is only reloaded, sessions stay)
     migrate_quic_once                 # UDP/443 (QUIC) not forwarded by udpgw, once per server (no restart)
     migrate_ka_once                   # dead sessions are cut after 2 minutes instead of 10 (sshd reload only)
+    migrate_lite_once                 # no PAM / logind session per login (sshd reload only)
     systemctl reload apache2 2>/dev/null
     curl -s -m 20 -o /dev/null "http://127.0.0.1:${pp:-8081}/login"
     echo "version: ${ver_old:-?} -> $(cat "$PANEL/VERSION" 2>/dev/null)"

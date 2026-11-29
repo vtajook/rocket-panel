@@ -193,7 +193,9 @@ while :; do
     SYN=$(ss -Htn state syn-sent 2>/dev/null | wc -l)
     OUT=$(ss -Htn state established 2>/dev/null | awk '$3 !~ /:(22|443)$/ && $4 !~ /:(22|443)$/' | wc -l)
     TG=$(curl -4 -s -m 3 -o /dev/null -w '%{time_connect}' https://api.telegram.org 2>/dev/null || echo fail)
-    echo "$T SERVER syn=$SYN out=$OUT tg=$TG" >> "$LOG"
+    # real download speed of this server to the internet right now (bytes/s, 1 MB test, 4 s limit)
+    SPD=$(curl -4 -s -m 4 -o /dev/null -w '%{speed_download}' 'https://speed.cloudflare.com/__down?bytes=1000000' 2>/dev/null | cut -d. -f1)
+    echo "$T SERVER syn=$SYN out=$OUT tg=$TG server_dl_Bps=${SPD:-fail}" >> "$LOG"
     [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 20000000 ] && : > "$LOG"
     sleep 2
 done

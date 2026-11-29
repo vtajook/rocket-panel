@@ -188,8 +188,14 @@ while :; do
         for (i = 6; i <= NF; i++)
             if ($i ~ /^(rto|rtt|unacked|retrans|backoff|lost|bytes_acked|bytes_received|delivery_rate):/) o = o " " $i
         print o }' >> "$LOG"
+    # the server's own side: can it open connections to the internet right now? (syn = connections stuck opening,
+    # out = established outgoing ones, tg = time to connect to Telegram's API, "fail" = no connection in 3 s)
+    SYN=$(ss -Htn state syn-sent 2>/dev/null | wc -l)
+    OUT=$(ss -Htn state established 2>/dev/null | awk '$3 !~ /:(22|443)$/ && $4 !~ /:(22|443)$/' | wc -l)
+    TG=$(curl -4 -s -m 3 -o /dev/null -w '%{time_connect}' https://api.telegram.org 2>/dev/null || echo fail)
+    echo "$T SERVER syn=$SYN out=$OUT tg=$TG" >> "$LOG"
     [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 20000000 ] && : > "$LOG"
-    sleep 5
+    sleep 2
 done
 RECEOF
     chmod 755 "$STATE/record.sh"

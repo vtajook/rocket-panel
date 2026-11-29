@@ -3,6 +3,7 @@
 # the Rocket panel installer.
 #
 #   bash ssh-ws.sh your.domain.com     install (the domain's A record must already point to this server)
+#   bash ssh-ws.sh --adduser [name]    add one more SSH user with a random password (prints ready-to-copy values)
 #   bash ssh-ws.sh --check             status + a real end-to-end test
 #   bash ssh-ws.sh --remove            undo everything (nginx stays installed, its default site comes back)
 #
@@ -19,6 +20,7 @@ NGX=/etc/nginx/conf.d/ssh-ws.conf
 SNIP=/etc/nginx/snippets/ssh-ws.conf
 SSHD_DROP=/etc/ssh/sshd_config.d/99-ssh-ws-test.conf
 TESTUSER=wstest
+GROUP=wsusers
 BPORT=10015
 say() { printf '%s\n' "$*"; }
 
@@ -52,6 +54,31 @@ except Exception as e:
 PYEOF
 }
 
+enable_password_login() {   # password login only for members of the wsusers group, even if the server disables it globally
+    getent group "$GROUP" >/dev/null || groupadd "$GROUP"
+    printf 'Match Group %s\n    PasswordAuthentication yes\n' "$GROUP" > "$SSHD_DROP"
+    if sshd -t 2>/dev/null; then
+        systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1
+        return 0
+    fi
+    rm -f "$SSHD_DROP"
+    return 1
+}
+
+print_values() {   # $1 user  $2 password
+    local D; D=$(cat "$STATE/domain")
+    say ""
+    say "---- values for NetMod / HTTP Custom (SSH + WebSocket) ----"
+    say "server / host : $D"
+    say "TLS port      : 443   (SNI: $D)"
+    say "plain port    : 80"
+    say "SSH user      : $1"
+    say "SSH password  : $2"
+    say "path          : /ws"
+    say "payload       : GET /ws HTTP/1.1[crlf]Host: $D[crlf]Upgrade: websocket[crlf][crlf]"
+    say "-----------------------------------------------------------"
+}
+
 remove_all() {
     systemctl disable --now ssh-ws-bridge.service >/dev/null 2>&1
     rm -f "$UNIT" "$BRIDGE" "$NGX" "$SNIP"
@@ -59,10 +86,13 @@ remove_all() {
         ln -s /etc/nginx/sites-available/default /etc/nginx/sites-enabled/default 2>/dev/null
     fi
     if command -v nginx >/dev/null && nginx -t >/dev/null 2>&1; then systemctl reload nginx >/dev/null 2>&1; fi
-    if id "$TESTUSER" >/dev/null 2>&1; then
-        pkill -u "$TESTUSER" >/dev/null 2>&1
-        userdel -r "$TESTUSER" >/dev/null 2>&1
-    fi
+    for u in $(getent group "$GROUP" 2>/dev/null | cut -d: -f4 | tr ',' ' ') "$TESTUSER"; do
+        if id "$u" >/dev/null 2>&1; then
+            pkill -u "$u" >/dev/null 2>&1
+            userdel -r "$u" >/dev/null 2>&1
+        fi
+    done
+    getent group "$GROUP" >/dev/null && groupdel "$GROUP" >/dev/null 2>&1
     if [ -f "$SSHD_DROP" ]; then
         rm -f "$SSHD_DROP"
         systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1
@@ -80,6 +110,19 @@ case "${1:-}" in
     [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
     remove_all
     say "removed: nginx config, bridge, test user and certificate are gone. (nginx itself stays installed.)"
+    exit 0 ;;
+--adduser)
+    [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+    [ -f "$STATE/domain" ] || { say "not installed yet: run the install first"; exit 1; }
+    U="${2:-u$(tr -dc 'a-z' </dev/urandom | head -c 6)}"
+    [[ "$U" =~ ^[a-z][a-z0-9_-]{2,30}$ ]] || { say "user name: letters first, then letters/digits (never only digits)"; exit 1; }
+    id "$U" >/dev/null 2>&1 && { say "user $U already exists"; exit 1; }
+    enable_password_login || { say "could not enable password login (sshd -t failed). Nothing was added."; exit 1; }
+    PW=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16)
+    useradd -m -s /usr/sbin/nologin -G "$GROUP" "$U" && echo "$U:$PW" | chpasswd || { say "could not create the user"; exit 1; }
+    id "$TESTUSER" >/dev/null 2>&1 && usermod -aG "$GROUP" "$TESTUSER" >/dev/null 2>&1
+    print_values "$U" "$PW"
+    say "remove only this user: userdel -r $U     remove everything: bash ssh-ws.sh --remove"
     exit 0 ;;
 --check)
     D=$(cat "$STATE/domain" 2>/dev/null)
@@ -273,14 +316,11 @@ fi
 
 # 6) a test user (password login for this user only, even if the server disables it globally)
 PW=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 12)
-id "$TESTUSER" >/dev/null 2>&1 || useradd -m -s /usr/sbin/nologin "$TESTUSER"
+getent group "$GROUP" >/dev/null || groupadd "$GROUP"
+id "$TESTUSER" >/dev/null 2>&1 || useradd -m -s /usr/sbin/nologin -G "$GROUP" "$TESTUSER"
+usermod -aG "$GROUP" "$TESTUSER" >/dev/null 2>&1
 echo "$TESTUSER:$PW" | chpasswd
-printf 'Match User %s\n    PasswordAuthentication yes\n' "$TESTUSER" > "$SSHD_DROP"
-if sshd -t 2>/dev/null; then
-    systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1
-else
-    rm -f "$SSHD_DROP"; say "warning: could not enable password login for the test user (sshd -t failed)"
-fi
+enable_password_login || say "warning: could not enable password login for the test user (sshd -t failed)"
 sleep 1
 
 # 7) real end-to-end test, then the field values
@@ -290,13 +330,6 @@ say ""
 say "end-to-end TLS 443:  $T1"
 say "end-to-end plain 80: $T2"
 case "$T1" in *"101=yes ssh_banner=yes"*) ;; *) say "the TLS test did not pass. Check with: bash ssh-ws.sh --check   Undo: bash ssh-ws.sh --remove";; esac
-say ""
-say "---- values for NetMod / HTTP Custom (SSH + WebSocket) ----"
-say "server / host : $DOMAIN"
-say "TLS port      : 443   (SNI: $DOMAIN)        plain port: 80"
-say "SSH user      : $TESTUSER"
-say "SSH password  : $PW"
-say "path          : /ws"
-say "payload       : GET /ws HTTP/1.1[crlf]Host: $DOMAIN[crlf]Upgrade: websocket[crlf][crlf]"
-say "-----------------------------------------------------------"
+print_values "$TESTUSER" "$PW"
+say "more users: bash ssh-ws.sh --adduser"
 say "status: bash ssh-ws.sh --check        undo: bash ssh-ws.sh --remove"

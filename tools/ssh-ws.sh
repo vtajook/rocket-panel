@@ -6,6 +6,8 @@
 #   bash ssh-ws.sh --adduser [name]    add one more SSH user with a random password (prints ready-to-copy values)
 #   bash ssh-ws.sh --harden            secret path (probes get a plain 404 page) + TLS 1.3 only; prints the new payload
 #   bash ssh-ws.sh --loosen            back to the open /ws path and TLS 1.2+1.3
+#   bash ssh-ws.sh --record            start a background recorder of the TCP health of every client connection on 443
+#   bash ssh-ws.sh --record-show [N]   print the last N recorder lines (default 80)   --record-stop  stop it
 #   bash ssh-ws.sh --check             status + a real end-to-end test
 #   bash ssh-ws.sh --remove            undo everything (nginx stays installed, its default site comes back)
 #
@@ -171,6 +173,38 @@ EOF
     rm -f "$STATE/path" "$STATE/snippet.orig" "$STATE/nginx.orig"
     nginx -t >/dev/null 2>&1 && systemctl reload nginx
     say "back to the open /ws path and TLS 1.2+1.3"
+    exit 0 ;;
+--record)
+    [ "$(id -u)" = 0 ] || { say "run as root"; exit 1; }
+    mkdir -p "$STATE"
+    cat > "$STATE/record.sh" <<'RECEOF'
+#!/bin/bash
+# every 5 s: one line per client connection on 443 (time, client, queue, rto, rtt, unacked, retrans, backoff ...)
+LOG=/var/log/ws-ss.log
+while :; do
+    T=$(date +%T)
+    ss -tin '( sport = :443 )' 2>/dev/null | paste - - | grep ESTAB | awk -v t="$T" '{
+        o = t " " $5 " sendq=" $3
+        for (i = 6; i <= NF; i++)
+            if ($i ~ /^(rto|rtt|unacked|retrans|backoff|lost|bytes_acked|bytes_received|delivery_rate):/) o = o " " $i
+        print o }' >> "$LOG"
+    [ "$(stat -c%s "$LOG" 2>/dev/null || echo 0)" -gt 20000000 ] && : > "$LOG"
+    sleep 5
+done
+RECEOF
+    chmod 755 "$STATE/record.sh"
+    systemctl stop ws-ss-rec.service >/dev/null 2>&1
+    systemd-run --quiet --unit=ws-ss-rec --description="ws-ss recorder" "$STATE/record.sh" && say "recording to /var/log/ws-ss.log every 5 s (survives your SSH logout, stops at reboot)."
+    say "when a stall happens, note the time. read it later with:  bash ssh-ws.sh --record-show 80"
+    exit 0 ;;
+--record-show)
+    N="${2:-80}"
+    [ -s /var/log/ws-ss.log ] || { say "no recorded lines yet (is --record running?)"; exit 0; }
+    tail -n "$N" /var/log/ws-ss.log
+    exit 0 ;;
+--record-stop)
+    systemctl stop ws-ss-rec.service >/dev/null 2>&1
+    say "recorder stopped (the log file /var/log/ws-ss.log stays)"
     exit 0 ;;
 --check)
     D=$(cat "$STATE/domain" 2>/dev/null)

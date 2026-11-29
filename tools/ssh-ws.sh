@@ -183,7 +183,7 @@ EOF
 LOG=/var/log/ws-ss.log
 while :; do
     T=$(date +%T)
-    ss -tin '( sport = :443 )' 2>/dev/null | paste - - | grep ESTAB | awk -v t="$T" '{
+    ss -Htin '( sport = :443 )' 2>/dev/null | paste - - | grep ESTAB | awk -v t="$T" '{
         o = t " " $5 " sendq=" $3
         for (i = 6; i <= NF; i++)
             if ($i ~ /^(rto|rtt|unacked|retrans|backoff|lost|bytes_acked|bytes_received|delivery_rate):/) o = o " " $i

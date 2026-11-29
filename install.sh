@@ -114,6 +114,7 @@ deploy_code() {
     rm -f "$PANEL/storage/agency_schema.ver"
     chown -R www-data:www-data "$PANEL" "$WEB/account" "$WEB/bot" "$WEB/index.php" 2>/dev/null
     install -m 0755 "$SRC/install.sh" "$TOOL.new" && mv -f "$TOOL.new" "$TOOL"
+    [ -f "$SRC/tools/udpgw-lb.sh" ] && install -m 0755 "$SRC/tools/udpgw-lb.sh" /usr/local/sbin/rocket-udpgw-lb
 }
 
 # ---------------------------------------------------------------- system pieces
@@ -612,6 +613,11 @@ do_install() {
     configure_quic_block
     mkdir -p "$(dirname "$KA_MARK")"; date +%F > "$KA_MARK"
     configure_sshd_lite
+    # fresh servers only: udpgw is single-threaded, so run one worker per core (ROCKET_NO_LB=1 skips it;
+    # undo any time with: rocket-udpgw-lb --remove). Existing servers are not touched by an update.
+    if [ -z "${ROCKET_NO_LB:-}" ] && [ -x /usr/local/sbin/rocket-udpgw-lb ]; then
+        /usr/local/sbin/rocket-udpgw-lb || yellow "udpgw workers were not set up (single udpgw keeps working)"
+    fi
     configure_perf
     timedatectl set-timezone Asia/Tehran >/dev/null 2>&1
     rm -rf "$TMP"

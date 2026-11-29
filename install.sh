@@ -532,7 +532,7 @@ configure_sshd_lite() {
 }
 
 # udpgw workers (one per core): the script itself writes this marker, also after --remove
-LB_MARK="${LB_MARK:-/var/lib/rocket-lb-v1}"
+LB_MARK="${LB_MARK:-/var/lib/rocket-lb-v2}"
 migrate_lb_once() {
     [ -f "$LB_MARK" ] && return 0
     [ -x /usr/local/sbin/rocket-udpgw-lb ] && [ -f /etc/systemd/system/videocall.service ] || return 0

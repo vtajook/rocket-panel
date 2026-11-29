@@ -12,7 +12,7 @@
 set -u
 
 BASE=7310
-LB_MARK="${LB_MARK:-/var/lib/rocket-lb-v1}"
+LB_MARK="${LB_MARK:-/var/lib/rocket-lb-v2}"
 UD="${UNITDIR:-/etc/systemd/system}"
 UNIT="$UD/videocall.service"
 RULES="${RULES:-/usr/local/sbin/udpgw-lb-rules}"
@@ -79,9 +79,9 @@ while [ \$i -lt $N ]; do
     port=\$(( $BASE + i ))
     if [ \$left -gt 1 ]; then
         p=\$(awk "BEGIN{printf \"%.5f\", 1/\$left}")
-        iptables -t nat -A UDPGW_LB -m statistic --mode random --probability \$p -j DNAT --to-destination 127.0.0.1:\$port
+        iptables -t nat -A UDPGW_LB -p tcp -m statistic --mode random --probability \$p -j DNAT --to-destination 127.0.0.1:\$port
     else
-        iptables -t nat -A UDPGW_LB -j DNAT --to-destination 127.0.0.1:\$port
+        iptables -t nat -A UDPGW_LB -p tcp -j DNAT --to-destination 127.0.0.1:\$port
     fi
     i=\$(( i + 1 ))
 done
@@ -113,6 +113,12 @@ done
 systemctl enable --now udpgw-lb.service >/dev/null 2>&1
 
 sleep 2
+GOT=$(iptables -t nat -S UDPGW_LB 2>/dev/null | grep -c DNAT)
+if [ "$GOT" != "$N" ]; then
+    echo "FAILED: $GOT of $N spread rules were created. Undoing; udpgw keeps running as a single instance."
+    remove_all
+    exit 1
+fi
 echo "workers: $N (ports $BASE..$((BASE + N - 1))), front port: $FRONT"
 for i in $(seq 0 $((N - 1))); do
     printf 'worker %s: %s\n' "$((BASE + i))" "$(systemctl is-active "udpgw-w@$((BASE + i))")"

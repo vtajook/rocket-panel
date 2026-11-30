@@ -499,17 +499,103 @@ class UserShell
         if (!self::userExists($username)) {
             return;
         }
+        // lock the password first: if `userdel` still fails below, the old password stops working
+        // at once (the next createUser sets a fresh password, which unlocks the name again)
+        self::shellExec("sudo passwd -l {$username}");
         // kill, delete, and make sure it is really gone: `userdel` refuses while a process of the
         // account is still dying, and an account left behind could simply log in again
         for ($try = 0; $try < 3; $try++) {
             self::userKill($username);
             self::shellExec($try === 0 ? "sudo userdel -r {$username}" : "sudo userdel -f -r {$username}");
             if (isDevMode() || !self::userExists($username)) {
+                self::pendingRemove($username);
                 return;
             }
             usleep(700000);
         }
+        // not gone: remember the name so the cron keeps retrying (the database row is already deleted,
+        // so nothing else would ever look at this server user again)
+        self::pendingAdd($username);
         @error_log("deleteUser: {$username} is still on the server after 3 tries");
+    }
+
+    /**
+     * server users that could not be removed when their account was deleted; the cron retries them.
+     * Only names written here are ever removed by the retry, never a system user.
+     */
+    private static function pendingFile()
+    {
+        return PATH_STORAGE . DS . "pending_userdel.txt";
+    }
+
+    private static function pendingEdit($change)
+    {
+        $fh = @fopen(self::pendingFile(), "c+");
+        if (!$fh) {
+            return [];
+        }
+        flock($fh, LOCK_EX);
+        $list = [];
+        foreach (preg_split("/\r\n|\n|\r/", (string) stream_get_contents($fh)) as $line) {
+            $line = trim($line);
+            if ($line !== '' && preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}$/', $line)) {
+                $list[$line] = $line;
+            }
+        }
+        $before = array_keys($list);
+        $list   = $change($list);
+        if (array_keys($list) !== $before) {
+            ftruncate($fh, 0);
+            rewind($fh);
+            fwrite($fh, $list ? implode("\n", array_keys($list)) . "\n" : "");
+        }
+        flock($fh, LOCK_UN);
+        fclose($fh);
+        return array_keys($list);
+    }
+
+    public static function pendingList()
+    {
+        if (!is_file(self::pendingFile())) {
+            return [];
+        }
+        return self::pendingEdit(function ($list) {
+            return $list;
+        });
+    }
+
+    public static function pendingAdd($username)
+    {
+        self::safeName($username);
+        self::pendingEdit(function ($list) use ($username) {
+            $list[$username] = $username;
+            return $list;
+        });
+    }
+
+    public static function pendingRemove($username)
+    {
+        if (!is_file(self::pendingFile())) {
+            return;
+        }
+        self::pendingEdit(function ($list) use ($username) {
+            unset($list[$username]);
+            return $list;
+        });
+    }
+
+    /**
+     * a name left over from a deleted account whose `userdel` failed earlier: remove it now so the
+     * name can be used again. Names that are not on the retry list are never touched.
+     */
+    public static function clearLeftover($username)
+    {
+        self::safeName($username);
+        if (!in_array($username, self::pendingList(), true)) {
+            return false;
+        }
+        self::deleteUser($username);
+        return !self::userExists($username);
     }
 
     public static function userKill($username)

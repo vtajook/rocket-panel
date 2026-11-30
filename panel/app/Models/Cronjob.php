@@ -148,6 +148,8 @@ class Cronjob extends \App\Models\BaseModel
      */
     public function reapInactive()
     {
+        $this->reapPending();
+
         $inPasswd = [];
         foreach ((array) @file("/etc/passwd", FILE_IGNORE_NEW_LINES) as $line) {
             $inPasswd[strstr($line, ":", true)] = true;
@@ -165,6 +167,34 @@ class Cronjob extends \App\Models\BaseModel
                 UserShell::deleteUser($row->username);
                 $this->reapLog((UserShell::userExists($row->username) ? "COULD NOT remove" : "removed") . " leftover server user ({$row->status}): {$row->username}");
                 $done++;
+            } catch (\Throwable $e) {
+            }
+        }
+    }
+
+    /**
+     * accounts that were deleted while their server user could not be removed (`userdel` failed): the
+     * database row is gone, so reapInactive() would never see them. Retry until they are really gone,
+     * but never remove a name that has an active account again (it was created anew in the meantime).
+     */
+    private function reapPending()
+    {
+        $budget = microtime(true) + 15;
+        foreach (UserShell::pendingList() as $name) {
+            if (microtime(true) > $budget) {
+                break;
+            }
+            try {
+                if (!UserShell::userExists($name)) {
+                    UserShell::pendingRemove($name);
+                    continue;
+                }
+                if (db('users')->where('username', $name)->where('status', 'active')->count() > 0) {
+                    UserShell::pendingRemove($name);
+                    continue;
+                }
+                UserShell::deleteUser($name);
+                $this->reapLog((UserShell::userExists($name) ? "COULD NOT remove" : "removed") . " leftover server user (deleted account): {$name}");
             } catch (\Throwable $e) {
             }
         }

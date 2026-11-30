@@ -73,8 +73,11 @@ class Users
                         }
                         // a name that already belongs to the server itself must never become an account
                         if (function_exists('posix_getpwnam') && posix_getpwnam($value) && !$uModel->isExistUsername($value)) {
-                            $fail("این نام کاربری قابل استفاده نیست");
-                            return;
+                            // left over from a deleted account (its `userdel` failed earlier): remove it now so the name can be used again
+                            if (!\App\Libraries\UserShell::clearLeftover($value)) {
+                                $fail("این نام کاربری قابل استفاده نیست");
+                                return;
+                            }
                         }
                         if ($uModel->isExistUsername($value, $editId)) {
                             $fail("لطفا از نام کاربری دیگری استفاده کنید");
@@ -98,8 +101,11 @@ class Users
                             return;
                         }
                         if (function_exists('posix_getpwnam') && posix_getpwnam($value) && !$uModel->isExistUsername($value)) {
-                            $fail("این نام کاربری قابل استفاده نیست");
-                            return;
+                            // left over from a deleted account (its `userdel` failed earlier): remove it now so the name can be used again
+                            if (!\App\Libraries\UserShell::clearLeftover($value)) {
+                                $fail("این نام کاربری قابل استفاده نیست");
+                                return;
+                            }
                         }
                         if ($uModel->isExistUsername($value, $editId)) {
                             $fail("لطفا از نام کاربری دیگری استفاده کنید");

@@ -124,7 +124,7 @@
                         <div class="small text-muted">آپلود (از سمت کاربران) ↑</div>
                         <div class="fs-5 fw-bold text-primary" id="liveRx">0 B/s</div>
                     </div>
-                    <canvas id="liveChart" height="70" style="flex:1;min-width:200px;max-width:100%;width:100%"></canvas>
+                    <div style="flex:1;min-width:200px;height:70px;position:relative"><canvas id="liveChart" style="position:absolute;left:0;top:0;width:100%;height:70px;display:block"></canvas></div>
                 </div>
             </div>
         </div>
@@ -142,7 +142,7 @@
         return (i ? b.toFixed(2) : Math.round(b)) + ' ' + u[i];
     }
     function draw() {
-        var w = cv.clientWidth || 300, h = cv.height, d = window.devicePixelRatio || 1;
+        var w = cv.parentNode.clientWidth || 300, h = 70, d = window.devicePixelRatio || 1;
         cv.width = w * d; cv.height = h * d;
         var c = cv.getContext('2d'); c.scale(d, d); c.clearRect(0, 0, w, h);
         var mx = 1; H.forEach(function (p) { mx = Math.max(mx, p[0], p[1]); });

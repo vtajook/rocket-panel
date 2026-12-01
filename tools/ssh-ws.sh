@@ -8,7 +8,7 @@
 #   bash ssh-ws.sh --loosen            back to the open /ws path and TLS 1.2+1.3
 #   bash ssh-ws.sh --record            start a background recorder of the TCP health of every client connection on 443
 #   bash ssh-ws.sh --record-show [N]   print the last N recorder lines (default 80)   --record-stop  stop it
-#   bash ssh-ws.sh --shape on|off      randomize the packet sizes/timing the server sends back (experimental)
+#   bash ssh-ws.sh --shape on [N]|off  randomize size/timing of the first N (default 4) packets the server sends back; the rest is untouched (experimental)
 #   bash ssh-ws.sh --check             status + a real end-to-end test
 #   bash ssh-ws.sh --remove            undo everything (nginx stays installed, its default site comes back)
 #
@@ -94,20 +94,23 @@ import asyncio, base64, hashlib, os, random
 LISTEN = ("127.0.0.1", int(os.environ.get("WSB_PORT", "10015")))
 TARGET = ("127.0.0.1", int(os.environ.get("WSB_TARGET", "22")))
 SHAPE = os.environ.get("WSB_SHAPE", "0") == "1"
+SHAPE_N = int(os.environ.get("WSB_SHAPE_N", "4"))   # only the first N server->phone reads are reshaped, the rest passes untouched (full speed)
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 async def pipe(r, w, shape=False):
     first = True
+    done = 0
     try:
         while True:
             d = await r.read(65536)
             if not d:
                 break
-            if shape:
-                # server -> phone only: random chunk sizes (the very first bytes, the SSH banner and key exchange,
-                # are cut into small random pieces too), and now and then a tiny pause, so the size/timing
-                # pattern of the stream is not the fixed fingerprint of an SSH session
+            if shape and done < SHAPE_N:
+                # server -> phone only, and only for the first SHAPE_N reads (the SSH banner and key exchange):
+                # random chunk sizes and now and then a tiny pause, so the start of the stream is not the fixed
+                # fingerprint of an SSH session. Afterwards data is written as is, so speed is not affected.
+                done += 1
                 i = 0
                 while i < len(d):
                     n = random.randint(40, 300) if first else (random.choice((random.randint(100, 700), random.randint(700, 1400), random.randint(1400, 5000))))
@@ -302,15 +305,17 @@ RECEOF
     [ -f "$UNIT" ] || { say "not installed yet: run the install first"; exit 1; }
     case "${2:-}" in
     on|off) ;;
-    *) say "usage: bash ssh-ws.sh --shape on|off"; exit 1 ;;
+    *) say "usage: bash ssh-ws.sh --shape on [N]|off     (N = how many of the first server->phone packets to reshape, default 4)"; exit 1 ;;
     esac
+    SN="${3:-4}"
+    case "$SN" in ''|*[!0-9]*) say "N must be a number"; exit 1;; esac
     write_bridge
-    sed -i '/^Environment=WSB_SHAPE=/d' "$UNIT"
-    if [ "$2" = on ]; then sed -i '/^Environment=WSB_TARGET=/a Environment=WSB_SHAPE=1' "$UNIT"; fi
+    sed -i '/^Environment=WSB_SHAPE/d' "$UNIT"
+    if [ "$2" = on ]; then sed -i "/^Environment=WSB_TARGET=/a Environment=WSB_SHAPE=1\nEnvironment=WSB_SHAPE_N=$SN" "$UNIT"; fi
     systemctl daemon-reload
     systemctl restart ssh-ws-bridge.service
     sleep 1
-    say "shaping: $2   (the phone's connection restarts once)"
+    say "shaping: $2 $([ "$2" = on ] && echo "(first $SN packets only)")   (the phone's connection restarts once)"
     say "end-to-end TLS $TLSPORT: $(e2e_test "$(cat "$STATE/domain")" tls)"
     exit 0 ;;
 --check)

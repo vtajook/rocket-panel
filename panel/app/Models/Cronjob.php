@@ -317,11 +317,19 @@ class Cronjob extends \App\Models\BaseModel
         }
         $mb  = 1048576;
         $now = time();
+        \App\Models\Traffics::ensureDaily();     // DDL must not run inside the transaction below
         // one transaction for the whole batch: thousands of single-row commits (one disk sync each) cost far more
         $conn = \Illuminate\Database\Capsule\Manager::connection();
         $conn->beginTransaction();
         try {
             $this->saveTrafficBatch($perUser, $mb, $now);
+            $sumDl = 0;
+            $sumUl = 0;
+            foreach ($perUser as $d) {
+                $sumDl += $d[0] / $mb;
+                $sumUl += $d[1] / $mb;
+            }
+            \App\Models\Traffics::addDaily($sumDl, $sumUl, $now);
             $conn->commit();
             // the baseline moves only after the numbers are safely stored
             @file_put_contents($stateFile, json_encode($new), LOCK_EX);

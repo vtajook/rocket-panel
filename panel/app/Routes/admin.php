@@ -78,6 +78,7 @@ $adminPanel = $app->group('', function () use ($app) {
         $app->get('/update/log',                'App\Controllers\Updater:ajaxLog');
         $app->post('/reboot-server',            'App\Controllers\Pages:ajaxRebootServer');
         $app->get('/is-ready',                  'App\Controllers\Pages:ajaxIsReady');
+        $app->get('/speed',                     'App\Controllers\Dashboard:ajaxSpeed');
 
         $app->group('/users', function () use ($app) {
             $app->post('',                      'App\Controllers\Users:ajaxAddUser');

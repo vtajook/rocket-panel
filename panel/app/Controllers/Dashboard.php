@@ -59,8 +59,23 @@ class Dashboard extends BaseController
         $viewData["uptime"]         = UserShell::serverUptime();
         $viewData["serverTraffic"]  = UserShell::serverTraffic();
         $viewData["userTraffic"]    = $tModel->totalData();
+        $viewData["userUsage"]      = $tModel->usageSummary();
 
         $this->render($viewData);
+    }
+
+    /** live network counters (bytes since boot); the dashboard turns two readings into a speed */
+    public function ajaxSpeed($request, $response, $args)
+    {
+        $userInfo = $request->getAttribute('userInfo');
+        if (!$userInfo || $userInfo->role != "admin") {
+            return $response->withStatus(403)->withJson(["error" => "forbidden"]);
+        }
+        return $response->withHeader('Cache-Control', 'no-store')->withJson([
+            "rx" => UserShell::traffixRx(),
+            "tx" => UserShell::traffixTx(),
+            "t"  => microtime(true),
+        ]);
     }
 
     /** how many of these resellers' accounts are connected right now */

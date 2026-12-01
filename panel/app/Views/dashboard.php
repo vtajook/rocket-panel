@@ -108,6 +108,68 @@
     </div>
 </div>
 <div class="row gx-3">
+    <div class="col-12 mb-4">
+        <div class="card">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center flex-wrap">
+                    <h6 class="widget-title mb-2">سرعت لحظه‌ای ترافیک سرور</h6>
+                    <span class="small text-muted" id="liveState">در حال اتصال...</span>
+                </div>
+                <div class="d-flex flex-wrap align-items-center" style="gap:24px">
+                    <div style="min-width:130px" dir="ltr">
+                        <div class="small text-muted">دانلود (به سمت کاربران) ↓</div>
+                        <div class="fs-5 fw-bold text-success" id="liveTx">0 B/s</div>
+                    </div>
+                    <div style="min-width:130px" dir="ltr">
+                        <div class="small text-muted">آپلود (از سمت کاربران) ↑</div>
+                        <div class="fs-5 fw-bold text-primary" id="liveRx">0 B/s</div>
+                    </div>
+                    <canvas id="liveChart" height="70" style="flex:1;min-width:200px;max-width:100%;width:100%"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    var rxEl = document.getElementById('liveRx'), txEl = document.getElementById('liveTx'),
+        st = document.getElementById('liveState'), cv = document.getElementById('liveChart');
+    if (!rxEl || !cv) return;
+    var url = '<?= baseUrl("ajax/speed") ?>', last = null, H = [], MAX = 60, fails = 0;
+    function fmt(b) {
+        var u = ['B/s', 'KB/s', 'MB/s', 'GB/s'], i = 0;
+        while (b >= 1024 && i < 3) { b /= 1024; i++; }
+        return (i ? b.toFixed(2) : Math.round(b)) + ' ' + u[i];
+    }
+    function draw() {
+        var w = cv.clientWidth || 300, h = cv.height, d = window.devicePixelRatio || 1;
+        cv.width = w * d; cv.height = h * d;
+        var c = cv.getContext('2d'); c.scale(d, d); c.clearRect(0, 0, w, h);
+        var mx = 1; H.forEach(function (p) { mx = Math.max(mx, p[0], p[1]); });
+        [[1, '#198754'], [0, '#0d6efd']].forEach(function (s) {
+            c.beginPath(); c.strokeStyle = s[1]; c.lineWidth = 1.6;
+            H.forEach(function (p, i) {
+                var x = (i / (MAX - 1)) * w, y = h - 3 - (p[s[0]] / mx) * (h - 8);
+                i ? c.lineTo(x, y) : c.moveTo(x, y);
+            });
+            c.stroke();
+        });
+    }
+    function tick() {
+        fetch(url, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+            fails = 0; st.textContent = 'هر ۲ ثانیه به‌روز می‌شود';
+            if (last && j.t > last.t && j.rx >= last.rx && j.tx >= last.tx) {
+                var dt = j.t - last.t, up = (j.rx - last.rx) / dt, down = (j.tx - last.tx) / dt;
+                rxEl.textContent = fmt(up); txEl.textContent = fmt(down);
+                H.push([down, up]); if (H.length > MAX) H.shift(); draw();
+            }
+            last = j;
+        }).catch(function () { if (++fails > 2) st.textContent = 'ارتباط قطع شد'; });
+    }
+    tick(); setInterval(function () { if (!document.hidden) tick(); }, 2000);
+})();
+</script>
+<div class="row gx-3">
     <div class="col-12 col-md-4 col-lg-4 col-xl-2 mb-4">
         <div class="card h-100">
             <div class="card-body custom-card">
@@ -203,25 +265,17 @@
         <div class="card h-100">
             <div class="card-body custom-card">
                 <div class="d-flex justify-content-between align-items-center">
-                    <h6 class="widget-title mb-2">ترافیک کاربران</h6>
+                    <h6 class="widget-title mb-2">مصرف کاربران</h6>
                     <span class="widget-icon fs-3 text-warning">
                         <?= inlineIcon("users") ?>
                     </span>
                 </div>
-                <div class="mt-2">
-                    <div class="fs-6">
-                        <?= $userTraffic["total"] ?>
-                    </div>
-                    <div class="d-flex justify-content-between">
-                        <small title="دانلود" class="me-2">
-                            <?= inlineIcon("download") ?> <?= $userTraffic["download"] ?>
-                        </small>
-                        <small title="آپلود">
-                            <?= inlineIcon("upload") ?> <?= $userTraffic["upload"] ?>
-                        </small>
-                    </div>
+                <div class="mt-1 small">
+                    <div class="d-flex justify-content-between"><span class="text-muted">کل</span><b class="unicode-bidi-plain"><?= $userTraffic["total"] ?></b></div>
+                    <div class="d-flex justify-content-between"><span class="text-muted">امروز</span><b class="unicode-bidi-plain"><?= $userUsage["today"] ?></b></div>
+                    <div class="d-flex justify-content-between"><span class="text-muted">دیروز</span><b class="unicode-bidi-plain"><?= $userUsage["yesterday"] ?></b></div>
+                    <div class="d-flex justify-content-between"><span class="text-muted">ماهانه (۳۰ روز)</span><b class="unicode-bidi-plain"><?= $userUsage["month"] ?></b></div>
                 </div>
-
             </div>
         </div>
     </div>

@@ -342,8 +342,10 @@ if [ -z "$SERVER_IP" ] || [ "$DNS_IP" != "$SERVER_IP" ]; then
     exit 1
 fi
 if [ ! -d "$STATE" ]; then
-    BUSY=$(ss -ltnH "( sport = :80 or sport = :$TLSPORT )" 2>/dev/null | wc -l)
-    [ "$BUSY" = 0 ] || { say "port 80 or $TLSPORT is already in use on this server. Nothing was changed."; ss -ltnp "( sport = :80 or sport = :$TLSPORT )" | head -5; exit 1; }
+    # an nginx that is already running (e.g. the default site left behind by an earlier --remove) is fine: the installer
+    # takes over its port 80 and puts the default site back on --remove. Anything else on these ports stops the install.
+    BUSY=$(ss -ltnpH "( sport = :80 or sport = :$TLSPORT )" 2>/dev/null | grep -vc 'users:(("nginx"')
+    [ "$BUSY" = 0 ] || { say "port 80 or $TLSPORT is already in use on this server (not by nginx). Nothing was changed."; ss -ltnp "( sport = :80 or sport = :$TLSPORT )" | head -5; exit 1; }
 fi
 SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}

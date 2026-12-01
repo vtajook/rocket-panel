@@ -25,7 +25,7 @@ set -u
 LIB=/usr/local/lib/ssh-rec
 DATA=/var/lib/ssh-rec
 ETC=/etc/ssh-rec
-SSHD_DROP=/etc/ssh/sshd_config.d/00-ssh-rec.conf
+SSHD_DROP=/etc/ssh/sshd_config.d/00-00-ssh-rec.conf   # sorts before other drop-ins (first value wins), e.g. 00-rocket-lite.conf
 say() { printf '%s\n' "$*"; }
 die() { say "ERROR: $*"; exit 1; }
 
@@ -564,6 +564,7 @@ install_all() {
     if [ -n "$watch" ] && command -v tcpdump >/dev/null; then systemctl enable --now ssh-rec-watch >/dev/null 2>&1; systemctl restart ssh-rec-watch; fi
     if [ "$verbose" = 1 ]; then
         if grep -Eq '^\s*Include\s+/etc/ssh/sshd_config.d/' /etc/ssh/sshd_config 2>/dev/null && [ -d /etc/ssh/sshd_config.d ]; then
+            rm -f /etc/ssh/sshd_config.d/00-ssh-rec.conf
             printf 'LogLevel VERBOSE\n' > "$SSHD_DROP"
             if sshd -t 2>/dev/null; then
                 systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1
@@ -614,8 +615,8 @@ do_remove() {
     rm -f /etc/systemd/system/ssh-rec.service /etc/systemd/system/ssh-rec-flags.service /etc/systemd/system/ssh-rec-watch.service
     systemctl daemon-reload
     rm -rf "$LIB" "$DATA" "$ETC"
-    if [ -f "$SSHD_DROP" ]; then
-        rm -f "$SSHD_DROP"
+    if [ -f "$SSHD_DROP" ] || [ -f /etc/ssh/sshd_config.d/00-ssh-rec.conf ]; then
+        rm -f "$SSHD_DROP" /etc/ssh/sshd_config.d/00-ssh-rec.conf
         sshd -t 2>/dev/null && { systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1; }
     fi
     say "removed everything (sshd LogLevel back to: $(sshd -T 2>/dev/null | awk '$1=="loglevel"{print $2}'))"

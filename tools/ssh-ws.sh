@@ -19,6 +19,8 @@
 set -u
 
 STATE=/etc/ssh-ws
+TLSPORT=${WS_TLS_PORT:-$(cat "$STATE/tlsport" 2>/dev/null || echo 443)}   # install with WS_TLS_PORT=2096 to use another TLS port
+case "$TLSPORT" in ''|*[!0-9]*) echo "WS_TLS_PORT must be a number"; exit 1;; esac
 BRIDGE=/usr/local/bin/ssh-ws-bridge
 UNIT=/etc/systemd/system/ssh-ws-bridge.service
 NGX=/etc/nginx/conf.d/ssh-ws.conf
@@ -30,11 +32,11 @@ BPORT=10015
 say() { printf '%s\n' "$*"; }
 
 e2e_test() {   # $1 = domain, $2 = tls|plain
-    python3 - "$1" "$2" "$(cat "$STATE/path" 2>/dev/null || echo /ws)" <<'PYEOF'
+    python3 - "$1" "$2" "$(cat "$STATE/path" 2>/dev/null || echo /ws)" "$TLSPORT" <<'PYEOF'
 import socket, ssl, sys
-host, mode, path = sys.argv[1], sys.argv[2], sys.argv[3]
+host, mode, path, tport = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 try:
-    raw = socket.create_connection((host, 443 if mode == "tls" else 80), 8)
+    raw = socket.create_connection((host, tport if mode == "tls" else 80), 8)
     if mode == "tls":
         ctx = ssl.create_default_context()
         raw = ctx.wrap_socket(raw, server_hostname=host)
@@ -75,7 +77,7 @@ print_values() {   # $1 user  $2 password
     say ""
     say "---- values for NetMod / HTTP Custom (SSH + WebSocket) ----"
     say "server / host : $D"
-    say "TLS port      : 443   (SNI: $D)"
+    say "TLS port      : $TLSPORT   (SNI: $D)"
     say "plain port    : 80"
     say "SSH user      : $1"
     say "SSH password  : $2"
@@ -240,10 +242,10 @@ EOF
     echo "$SECRET" > "$STATE/path"
     systemctl reload nginx
     sleep 1
-    say "end-to-end TLS 443: $(e2e_test "$(cat "$STATE/domain")" tls)"
+    say "end-to-end TLS $TLSPORT: $(e2e_test "$(cat "$STATE/domain")" tls)"
     print_values "<same user>" "<same password>"
     say "Only the payload changed (path). Re-export the link from NetMod once and use it as the new template."
-    say "Port 80 carries the same secret path without TLS (the SSH banner is visible there): give customers 443 only."
+    say "Port 80 carries the same secret path without TLS (the SSH banner is visible there): give customers the TLS port only."
     say "back to the open version: bash ssh-ws.sh --loosen"
     exit 0 ;;
 --loosen)
@@ -280,6 +282,7 @@ while :; do
     sleep 2
 done
 RECEOF
+    sed -i "s/:443 )/:$TLSPORT )/; s/(22|443)/(22|$TLSPORT)/g" "$STATE/record.sh"
     chmod 755 "$STATE/record.sh"
     systemctl stop ws-ss-rec.service >/dev/null 2>&1
     systemd-run --quiet --unit=ws-ss-rec --description="ws-ss recorder" "$STATE/record.sh" && say "recording to /var/log/ws-ss.log every 5 s (survives your SSH logout, stops at reboot)."
@@ -308,7 +311,7 @@ RECEOF
     systemctl restart ssh-ws-bridge.service
     sleep 1
     say "shaping: $2   (the phone's connection restarts once)"
-    say "end-to-end TLS 443: $(e2e_test "$(cat "$STATE/domain")" tls)"
+    say "end-to-end TLS $TLSPORT: $(e2e_test "$(cat "$STATE/domain")" tls)"
     exit 0 ;;
 --check)
     D=$(cat "$STATE/domain" 2>/dev/null)
@@ -316,7 +319,7 @@ RECEOF
     systemctl is-active ssh-ws-bridge.service | sed 's/^/bridge: /'
     systemctl is-active nginx | sed 's/^/nginx:  /'
     say "domain: $D"
-    say "end-to-end over TLS 443:  $(e2e_test "$D" tls)"
+    say "end-to-end over TLS $TLSPORT:  $(e2e_test "$D" tls)"
     say "end-to-end over plain 80: $(e2e_test "$D" plain)"
     exit 0 ;;
 esac
@@ -329,14 +332,18 @@ command -v apt-get >/dev/null || { say "this script needs Ubuntu/Debian (apt). N
 # 1) checks before anything is touched
 SERVER_IP=$(curl -4 -s -m 8 https://api.ipify.org)
 DNS_IP=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk 'NR==1{print $1}')
+# a server with several IPs (e.g. .207 and .208) is fine when the domain points to ANY address that is on this machine
+if [ -n "$DNS_IP" ] && ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -qx "$DNS_IP"; then
+    SERVER_IP="$DNS_IP"
+fi
 if [ -z "$SERVER_IP" ] || [ "$DNS_IP" != "$SERVER_IP" ]; then
     say "DNS does not match. $DOMAIN points to: ${DNS_IP:-nothing}, this server is: ${SERVER_IP:-unknown}."
     say "Make the A record of $DOMAIN point to $SERVER_IP (Cloudflare: grey cloud / DNS only), wait a minute, run again. Nothing was changed."
     exit 1
 fi
 if [ ! -d "$STATE" ]; then
-    BUSY=$(ss -ltnH '( sport = :80 or sport = :443 )' 2>/dev/null | wc -l)
-    [ "$BUSY" = 0 ] || { say "port 80 or 443 is already in use on this server. Nothing was changed."; ss -ltnp '( sport = :80 or sport = :443 )' | head -5; exit 1; }
+    BUSY=$(ss -ltnH "( sport = :80 or sport = :$TLSPORT )" 2>/dev/null | wc -l)
+    [ "$BUSY" = 0 ] || { say "port 80 or $TLSPORT is already in use on this server. Nothing was changed."; ss -ltnp "( sport = :80 or sport = :$TLSPORT )" | head -5; exit 1; }
 fi
 SSH_PORT=$(sshd -T 2>/dev/null | awk '/^port /{print $2; exit}')
 SSH_PORT=${SSH_PORT:-22}
@@ -350,6 +357,7 @@ command -v nginx >/dev/null && command -v certbot >/dev/null || { say "nginx/cer
 
 mkdir -p "$STATE" /var/www/html /etc/nginx/snippets
 echo "$DOMAIN" > "$STATE/domain"
+echo "$TLSPORT" > "$STATE/tlsport"
 
 # 3) the bridge: HTTP upgrade -> 101 -> raw bytes to sshd
 write_bridge
@@ -422,8 +430,8 @@ chmod 755 /etc/letsencrypt/renewal-hooks/deploy/ssh-ws-reload.sh
 cat >> "$NGX" <<EOF
 
 server {
-    listen 443 ssl default_server;
-    listen [::]:443 ssl default_server;
+    listen $TLSPORT ssl default_server;
+    listen [::]:$TLSPORT ssl default_server;
     server_name _;
     ssl_certificate     /etc/letsencrypt/live/$DOMAIN/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/$DOMAIN/privkey.pem;
@@ -438,7 +446,7 @@ systemctl daemon-reload
 systemctl enable --now ssh-ws-bridge.service >/dev/null 2>&1
 systemctl reload nginx >/dev/null 2>&1
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-    ufw allow 80/tcp >/dev/null 2>&1; ufw allow 443/tcp >/dev/null 2>&1
+    ufw allow 80/tcp >/dev/null 2>&1; ufw allow $TLSPORT/tcp >/dev/null 2>&1
 fi
 
 # 6) a test user (password login for this user only, even if the server disables it globally)
@@ -454,7 +462,7 @@ sleep 1
 T1=$(e2e_test "$DOMAIN" tls)
 T2=$(e2e_test "$DOMAIN" plain)
 say ""
-say "end-to-end TLS 443:  $T1"
+say "end-to-end TLS $TLSPORT:  $T1"
 say "end-to-end plain 80: $T2"
 case "$T1" in *"101=yes ssh_banner=yes"*) ;; *) say "the TLS test did not pass. Check with: bash ssh-ws.sh --check   Undo: bash ssh-ws.sh --remove";; esac
 print_values "$TESTUSER" "$PW"

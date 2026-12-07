@@ -576,6 +576,59 @@ migrate_logs_once() {
     configure_logs
 }
 
+# 2.5.41: spread network packet work over all cores (RPS / RFS / XPS). Measured on a live 8-core server with ~570
+# online users: one core sat at ~75% (the NIC interrupts land on one CPU) while the others were 65% idle. Only the
+# receive-steering masks are set, nothing else of the NIC is changed. Skipped on 1 core and inside containers.
+# Undo: systemctl disable --now rocket-net-tune; rm /usr/local/sbin/rocket-net-tune /etc/systemd/system/rocket-net-tune.service
+RPS_MARK="${RPS_MARK:-/var/lib/rocket-rps-v1}"
+configure_rps() {
+    local cpus virt
+    cpus=$(nproc 2>/dev/null || echo 1)
+    virt=$(systemd-detect-virt 2>/dev/null || echo none)
+    mkdir -p "$(dirname "$RPS_MARK")"
+    case "$virt" in openvz|lxc|lxc-libvirt|docker|podman|systemd-nspawn) date +%F > "$RPS_MARK"; return 0;; esac
+    [ "$cpus" -gt 1 ] || { date +%F > "$RPS_MARK"; return 0; }
+    cat > /usr/local/sbin/rocket-net-tune <<'NETTUNE'
+#!/bin/sh
+# rocket: spread incoming / outgoing packet processing over every CPU core
+IF=$(ip -o -4 route show to default | awk '{print $5}' | head -1)
+[ -n "$IF" ] || exit 0
+CPUS=$(nproc)
+[ "$CPUS" -gt 1 ] || exit 0
+MASK=$(printf '%x' $(( (1 << CPUS) - 1 )))
+Q=$(ls -d /sys/class/net/$IF/queues/rx-* 2>/dev/null | wc -l)
+[ "$Q" -gt 0 ] || exit 0
+sysctl -qw net.core.rps_sock_flow_entries=32768 2>/dev/null
+for q in /sys/class/net/$IF/queues/rx-*; do
+    echo "$MASK" > "$q/rps_cpus" 2>/dev/null
+    echo $(( 32768 / Q )) > "$q/rps_flow_cnt" 2>/dev/null
+done
+for q in /sys/class/net/$IF/queues/tx-*; do echo "$MASK" > "$q/xps_cpus" 2>/dev/null; done
+exit 0
+NETTUNE
+    chmod 755 /usr/local/sbin/rocket-net-tune
+    cat > /etc/systemd/system/rocket-net-tune.service <<'NETUNIT'
+[Unit]
+Description=Rocket: spread packet processing over all CPU cores (RPS/RFS)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/rocket-net-tune
+[Install]
+WantedBy=multi-user.target
+NETUNIT
+    systemctl daemon-reload
+    systemctl enable --now rocket-net-tune >/dev/null 2>&1 || yellow "RPS service could not be started (not critical)"
+    date +%F > "$RPS_MARK"
+}
+
+migrate_rps_once() {
+    [ -f "$RPS_MARK" ] && return 0
+    configure_rps
+}
+
 # udpgw workers (one per core): the script itself writes this marker, also after --remove
 LB_MARK="${LB_MARK:-/var/lib/rocket-lb-v2}"
 migrate_lb_once() {
@@ -667,6 +720,7 @@ do_install() {
     mkdir -p "$(dirname "$KA_MARK")"; date +%F > "$KA_MARK"
     configure_sshd_lite
     configure_logs
+    configure_rps
     # udpgw is single-threaded: one worker per core (ROCKET_NO_LB=1 skips it; undo: rocket-udpgw-lb --remove)
     if [ -z "${ROCKET_NO_LB:-}" ] && [ -x /usr/local/sbin/rocket-udpgw-lb ]; then
         /usr/local/sbin/rocket-udpgw-lb || yellow "udpgw workers were not set up (single udpgw keeps working)"
@@ -750,6 +804,7 @@ do_update() { # panel files only
     migrate_quic_once                 # UDP/443 (QUIC) not forwarded by udpgw, once per server (no restart)
     migrate_ka_once                   # dead sessions are cut after 2 minutes instead of 10 (sshd reload only)
     migrate_lite_once                 # no PAM / logind session per login (sshd reload only)
+    migrate_rps_once                  # packet processing spread over all cores (RPS/RFS), once
     migrate_logs_once                 # sshd LogLevel FATAL + journal in RAM (100 MB) + auth.log rotation, once
     migrate_lb_once                   # udpgw on every core: workers + iptables spread (no restart of udpgw, once)
     systemctl reload apache2 2>/dev/null

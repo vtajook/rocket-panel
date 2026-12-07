@@ -629,6 +629,42 @@ migrate_rps_once() {
     configure_rps
 }
 
+# 2.5.42: sshd gives freed memory back. Measured on a live server with ~615 sessions: the heaviest sshd processes held
+# 16-39 MB each, all of it in [heap], even with only 10 connections open - a busy moment grows the heap (glibc keeps
+# large freed buffers inside it) and it is never returned. Fixed malloc thresholds make big buffers use mmap and trim
+# the heap on free. New sshd processes get it; sessions that are open keep running (and slim down when they reconnect).
+# Undo: rm /etc/systemd/system/ssh.service.d/rocket-malloc.conf; systemctl daemon-reload
+SSHMEM_MARK="${SSHMEM_MARK:-/var/lib/rocket-sshmem-v1}"
+configure_sshd_malloc() {
+    local unit="" u kill dropin
+    for u in ssh sshd; do
+        systemctl cat "$u.service" >/dev/null 2>&1 && { unit="$u"; break; }
+    done
+    [ -n "$unit" ] || return 0
+    dropin="/etc/systemd/system/$unit.service.d"
+    mkdir -p "$dropin"
+    printf '# rocket: sshd returns freed memory to the system\n[Service]\nEnvironment=MALLOC_MMAP_THRESHOLD_=131072\nEnvironment=MALLOC_TRIM_THRESHOLD_=131072\n' > "$dropin/rocket-malloc.conf"
+    systemctl daemon-reload
+    kill=$(systemctl show "$unit.service" -p KillMode --value 2>/dev/null)
+    if [ "$kill" = process ] || [ "$kill" = none ]; then
+        # KillMode=process: only the listener is restarted, logged-in sessions stay
+        if sshd -t 2>/dev/null; then
+            systemctl restart "$unit.service" 2>/dev/null
+            systemctl is-active --quiet "$unit.service" || systemctl start "$unit.service" 2>/dev/null
+        else
+            yellow "sshd config test failed: sshd was not restarted (the memory setting applies at the next restart)"
+        fi
+    else
+        yellow "sshd restart skipped (it would cut sessions); the memory setting applies at the next restart of $unit"
+    fi
+    mkdir -p "$(dirname "$SSHMEM_MARK")"; date +%F > "$SSHMEM_MARK"
+}
+
+migrate_sshmem_once() {
+    [ -f "$SSHMEM_MARK" ] && return 0
+    configure_sshd_malloc
+}
+
 # udpgw workers (one per core): the script itself writes this marker, also after --remove
 LB_MARK="${LB_MARK:-/var/lib/rocket-lb-v2}"
 migrate_lb_once() {
@@ -721,6 +757,7 @@ do_install() {
     configure_sshd_lite
     configure_logs
     configure_rps
+    configure_sshd_malloc
     # udpgw is single-threaded: one worker per core (ROCKET_NO_LB=1 skips it; undo: rocket-udpgw-lb --remove)
     if [ -z "${ROCKET_NO_LB:-}" ] && [ -x /usr/local/sbin/rocket-udpgw-lb ]; then
         /usr/local/sbin/rocket-udpgw-lb || yellow "udpgw workers were not set up (single udpgw keeps working)"
@@ -804,6 +841,7 @@ do_update() { # panel files only
     migrate_quic_once                 # UDP/443 (QUIC) not forwarded by udpgw, once per server (no restart)
     migrate_ka_once                   # dead sessions are cut after 2 minutes instead of 10 (sshd reload only)
     migrate_lite_once                 # no PAM / logind session per login (sshd reload only)
+    migrate_sshmem_once               # sshd returns freed memory (malloc thresholds), once; only the listener restarts
     migrate_rps_once                  # packet processing spread over all cores (RPS/RFS), once
     migrate_logs_once                 # sshd LogLevel FATAL + journal in RAM (100 MB) + auth.log rotation, once
     migrate_lb_once                   # udpgw on every core: workers + iptables spread (no restart of udpgw, once)

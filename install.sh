@@ -505,7 +505,7 @@ migrate_ka_once() {
 LITE_MARK="${LITE_MARK:-/var/lib/rocket-lite-v1}"
 SSHD_DROP="${SSHD_DROP:-/etc/ssh/sshd_config.d}"
 configure_sshd_lite() {
-    local lines="UsePAM no\nLogLevel ERROR\nUseDNS no\nGSSAPIAuthentication no\n" drop="$SSHD_DROP/00-rocket-lite.conf" changed=0
+    local lines="UsePAM no\nLogLevel FATAL\nUseDNS no\nGSSAPIAuthentication no\n" drop="$SSHD_DROP/00-rocket-lite.conf" changed=0
     if grep -qiE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/' "$SSHD_CONF"; then
         mkdir -p "$SSHD_DROP"
         printf "# rocket: no PAM session per login (less CPU / RAM)\n$lines" > "$drop"
@@ -529,6 +529,51 @@ configure_sshd_lite() {
         fi
     fi
     mkdir -p "$(dirname "$LITE_MARK")"; date +%F > "$LITE_MARK"
+}
+
+# 2.5.40: logs must never fill the disk / RAM. Measured on a live server with ~1150 online users: sshd wrote
+# "error: connect_to <ip> port N: failed" for every unreachable destination of the users' tunnels (auth.log 1.5 GB per
+# day) and journald kept 15 GB of journals (one file per user, 2.8 GB RAM). LogLevel FATAL hides those lines; the
+# journal lives in RAM only (100 MB), is not split per user, and auth.log is rotated at 200 MB.
+# An already set LogLevel VERBOSE (ssh-rec.sh, its own earlier drop-in wins) is not touched.
+LOGS_MARK="${LOGS_MARK:-/var/lib/rocket-logs-v1}"
+configure_logs() {
+    local f changed=0
+    for f in "$SSHD_DROP/00-rocket-lite.conf" "$SSHD_CONF"; do
+        [ -f "$f" ] || continue
+        if grep -qE '^[[:space:]]*LogLevel[[:space:]]+ERROR[[:space:]]*$' "$f"; then
+            cp -a "$f" "$f.rocket-logs.bak"
+            sed -i -E 's/^([[:space:]]*LogLevel[[:space:]]+)ERROR[[:space:]]*$/\1FATAL/' "$f"
+            changed=1
+        fi
+    done
+    if [ "$changed" = 1 ]; then
+        if sshd -t 2>/dev/null; then
+            systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null
+        else
+            red "sshd test failed, restoring LogLevel"
+            for f in "$SSHD_DROP/00-rocket-lite.conf" "$SSHD_CONF"; do [ -f "$f.rocket-logs.bak" ] && cp -af "$f.rocket-logs.bak" "$f"; done
+        fi
+    fi
+    rm -f "$SSHD_DROP/00-rocket-lite.conf.rocket-logs.bak" "$SSHD_CONF.rocket-logs.bak"
+
+    mkdir -p /etc/systemd/journald.conf.d
+    printf '[Journal]\nStorage=volatile\nSplitMode=none\nRuntimeMaxUse=100M\nMaxRetentionSec=1day\nRateLimitIntervalSec=30s\nRateLimitBurst=2000\n' > /etc/systemd/journald.conf.d/rocket.conf
+    rm -rf /var/log/journal
+    systemctl restart systemd-journald 2>/dev/null
+
+    printf '/var/log/auth.log {\n daily\n maxsize 200M\n rotate 2\n compress\n missingok\n notifempty\n copytruncate\n}\n' > /etc/logrotate.d/rocket-auth-limit
+    # an auth.log that is already huge is emptied now (the panel never reads it)
+    if [ -f /var/log/auth.log ] && [ "$(stat -c %s /var/log/auth.log 2>/dev/null || echo 0)" -gt 314572800 ]; then
+        : > /var/log/auth.log
+        rm -f /var/log/auth.log.1
+    fi
+    mkdir -p "$(dirname "$LOGS_MARK")"; date +%F > "$LOGS_MARK"
+}
+
+migrate_logs_once() {
+    [ -f "$LOGS_MARK" ] && return 0
+    configure_logs
 }
 
 # udpgw workers (one per core): the script itself writes this marker, also after --remove
@@ -621,6 +666,7 @@ do_install() {
     configure_quic_block
     mkdir -p "$(dirname "$KA_MARK")"; date +%F > "$KA_MARK"
     configure_sshd_lite
+    configure_logs
     # udpgw is single-threaded: one worker per core (ROCKET_NO_LB=1 skips it; undo: rocket-udpgw-lb --remove)
     if [ -z "${ROCKET_NO_LB:-}" ] && [ -x /usr/local/sbin/rocket-udpgw-lb ]; then
         /usr/local/sbin/rocket-udpgw-lb || yellow "udpgw workers were not set up (single udpgw keeps working)"
@@ -704,6 +750,7 @@ do_update() { # panel files only
     migrate_quic_once                 # UDP/443 (QUIC) not forwarded by udpgw, once per server (no restart)
     migrate_ka_once                   # dead sessions are cut after 2 minutes instead of 10 (sshd reload only)
     migrate_lite_once                 # no PAM / logind session per login (sshd reload only)
+    migrate_logs_once                 # sshd LogLevel FATAL + journal in RAM (100 MB) + auth.log rotation, once
     migrate_lb_once                   # udpgw on every core: workers + iptables spread (no restart of udpgw, once)
     systemctl reload apache2 2>/dev/null
     curl -s -m 20 -o /dev/null "http://127.0.0.1:${pp:-8081}/login"

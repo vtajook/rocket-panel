@@ -392,17 +392,10 @@ SYSCTL_CONF="${SYSCTL_CONF:-/etc/sysctl.conf}"
 SYSCTL_DIR="${SYSCTL_DIR:-/etc/sysctl.d}"
 SSHD_CONF="${SSHD_CONF:-/etc/ssh/sshd_config}"
 
-# TCP settings for SSH tunnels over lossy mobile networks (tried on a live server; BBR is not used):
+# TCP settings for SSH tunnels over lossy mobile networks:
 #  - big socket buffers, no slow-start restart after a silent moment, linear (not doubling) retransmit
-#    timers for thin streams such as an SSH session, and plain cubic congestion control
+#    timers for thin streams such as an SSH session. The congestion control (BBR + fq) is set by configure_bbr.
 configure_net() {
-    local cc=""
-    # older installers switched BBR on in sysctl.conf: switch exactly those two lines off again and go back to cubic
-    # (a BBR chosen by the admin in some other way is left alone)
-    if [ -f "$SYSCTL_CONF" ] && grep -q '^# rocket-bbr$' "$SYSCTL_CONF"; then
-        sed -i -E 's/^net\.core\.default_qdisc=fq$/#&/; s/^net\.ipv4\.tcp_congestion_control=bbr$/#&/' "$SYSCTL_CONF"
-        cc="net.ipv4.tcp_congestion_control = cubic"
-    fi
     mkdir -p "$SYSCTL_DIR"
     cat > "$SYSCTL_DIR/99-ssh-vpn-buffers.conf" <<'EOF'
 # Rocket: SSH tunnels over lossy mobile networks
@@ -415,7 +408,6 @@ net.ipv4.tcp_wmem = 4096 65536 16777216
 net.ipv4.tcp_slow_start_after_idle = 0
 net.ipv4.tcp_thin_linear_timeouts = 1
 EOF
-    [ -n "$cc" ] && echo "$cc" >> "$SYSCTL_DIR/99-ssh-vpn-buffers.conf"
     # only this file: a full "sysctl --system" would also re-read sysctl.conf
     sysctl -p "$SYSCTL_DIR/99-ssh-vpn-buffers.conf" >/dev/null 2>&1
 }
@@ -666,8 +658,8 @@ migrate_sshmem_once() {
 }
 
 # 2.5.43: BBR congestion control + fq, switched on at INSTALL time (asked for by the admin). An earlier version of this
-# installer used cubic (BBR was tried on a live server and dropped); on a fresh install BBR is now set up. Existing
-# servers are only changed by running the install again, never by a plain update.
+# installer used cubic (BBR was dropped); the admin measured a clearly better speed with BBR, so it is permanent now:
+# set on every fresh install and, once per server, by the update (migrate_bbr_once; a later manual change is kept).
 # Undo: rm /etc/sysctl.d/99-bbr.conf /etc/modules-load.d/bbr.conf; sysctl -w net.ipv4.tcp_congestion_control=cubic
 configure_bbr() {
     modprobe tcp_bbr 2>/dev/null
@@ -684,6 +676,13 @@ configure_bbr() {
     # only this file: a full "sysctl --system" would also re-read sysctl.conf (see configure_net)
     sysctl -p "$SYSCTL_DIR/99-bbr.conf" >/dev/null 2>&1
     green "BBR: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null) + $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+    mkdir -p "$(dirname "${BBR_MARK:-/var/lib/rocket-bbr-v1}")"; date +%F > "${BBR_MARK:-/var/lib/rocket-bbr-v1}"
+}
+
+BBR_MARK="${BBR_MARK:-/var/lib/rocket-bbr-v1}"
+migrate_bbr_once() {
+    [ -f "$BBR_MARK" ] && return 0
+    configure_bbr
 }
 
 # udpgw workers (one per core): the script itself writes this marker, also after --remove
@@ -860,6 +859,7 @@ do_update() { # panel files only
     configure_cron "${pp:-8081}"      # rewrites the cron loop only when it is an older version
     configure_perf                    # opcache / Apache speed settings (graceful reload inside)
     migrate_net_once                  # TCP / sshd tuning, once per server (sshd is only reloaded, sessions stay)
+    migrate_bbr_once                  # BBR + fq (permanent: sysctl.d + modules-load), once per server
     migrate_quic_once                 # UDP/443 (QUIC) not forwarded by udpgw, once per server (no restart)
     migrate_ka_once                   # dead sessions are cut after 2 minutes instead of 10 (sshd reload only)
     migrate_lite_once                 # no PAM / logind session per login (sshd reload only)

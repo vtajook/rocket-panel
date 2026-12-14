@@ -665,6 +665,27 @@ migrate_sshmem_once() {
     configure_sshd_malloc
 }
 
+# 2.5.43: BBR congestion control + fq, switched on at INSTALL time (asked for by the admin). An earlier version of this
+# installer used cubic (BBR was tried on a live server and dropped); on a fresh install BBR is now set up. Existing
+# servers are only changed by running the install again, never by a plain update.
+# Undo: rm /etc/sysctl.d/99-bbr.conf /etc/modules-load.d/bbr.conf; sysctl -w net.ipv4.tcp_congestion_control=cubic
+configure_bbr() {
+    modprobe tcp_bbr 2>/dev/null
+    if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+        yellow "BBR is not available on this kernel (cubic stays)"
+        return 0
+    fi
+    # an older rocket cubic line (99-ssh-vpn-buffers.conf is read after 99-bbr.conf) would win: remove only that line
+    [ -f "$SYSCTL_DIR/99-ssh-vpn-buffers.conf" ] && sed -i -E '/^net\.ipv4\.tcp_congestion_control[[:space:]]*=[[:space:]]*cubic[[:space:]]*$/d' "$SYSCTL_DIR/99-ssh-vpn-buffers.conf"
+    mkdir -p "$SYSCTL_DIR"
+    printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n' > "$SYSCTL_DIR/99-bbr.conf"
+    mkdir -p /etc/modules-load.d
+    echo tcp_bbr > /etc/modules-load.d/bbr.conf
+    # only this file: a full "sysctl --system" would also re-read sysctl.conf (see configure_net)
+    sysctl -p "$SYSCTL_DIR/99-bbr.conf" >/dev/null 2>&1
+    green "BBR: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null) + $(sysctl -n net.core.default_qdisc 2>/dev/null)"
+}
+
 # udpgw workers (one per core): the script itself writes this marker, also after --remove
 LB_MARK="${LB_MARK:-/var/lib/rocket-lb-v2}"
 migrate_lb_once() {
@@ -752,6 +773,7 @@ do_install() {
     install_udpgw "$up"
     configure_cron "$pp"
     configure_tuning
+    configure_bbr                     # BBR + fq at install time
     configure_quic_block
     mkdir -p "$(dirname "$KA_MARK")"; date +%F > "$KA_MARK"
     configure_sshd_lite

@@ -302,7 +302,7 @@ class UserShell
         ];
     }
 
-    /** total bytes received by the server's network cards since boot (loopback excluded) */
+    /** total bytes received by the server's main network card since boot (tunnels and virtual interfaces excluded) */
     public static function traffixRx($convert = false)
     {
         $v = self::netBytes(0);
@@ -310,20 +310,95 @@ class UserShell
     }
 
 
+    /**
+     * Interfaces that only re-count traffic the main network card already saw:
+     * tunnels (GRE/IPIP/SIT), WireGuard, TUN/TAP (nightMan nm0, VPN daemons),
+     * WARP, bridges, containers, loopback.
+     */
+    private static $virtualPrefixes = [
+        'lo', 'wg', 'awg', 'tun', 'tap', 'gre', 'gretap', 'erspan', 'ip6gre',
+        'ip6tnl', 'ipip', 'sit', 'veth', 'docker', 'br-', 'virbr', 'vnet',
+        'nm', 'warp', 'cloudflarewarp', 'ifb', 'dummy', 'ppp', 'l2tp',
+    ];
+
+    /** interface that carries the IPv4 default route (lowest metric), or null */
+    private static function defaultRouteIface()
+    {
+        $best = null;
+        $lines = (array) @file('/proc/net/route', FILE_IGNORE_NEW_LINES);
+        array_shift($lines);
+        foreach ($lines as $line) {
+            $f = preg_split('/\s+/', trim($line));
+            if (count($f) < 8 || $f[1] !== '00000000') {
+                continue;
+            }
+            if (!(hexdec($f[3]) & 1)) {   // RTF_UP
+                continue;
+            }
+            $metric = (int) $f[6];
+            if ($best === null || $metric < $best[0]) {
+                $best = [$metric, $f[0]];
+            }
+        }
+        return $best ? $best[1] : null;
+    }
+
+    private static function isVirtualIface($name)
+    {
+        $name = strtolower($name);
+        foreach (self::$virtualPrefixes as $p) {
+            if (strpos($name, $p) === 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Real server traffic = the main network card only, so the number does not
+     * depend on tunnels (GRE, nightMan, WireGuard, WARP ...) running on the
+     * server: summing every interface counted each user byte once per layer.
+     * Order: ROCKET_NET_IFACE env, the default-route interface, then the sum of
+     * all non-virtual interfaces, then everything except loopback.
+     */
     private static function netBytes($col)
     {
-        $sum = 0;
+        $rows = [];
         foreach ((array) @file('/proc/net/dev', FILE_IGNORE_NEW_LINES) as $line) {
             if (strpos($line, ':') === false) {
                 continue;
             }
             list($iface, $rest) = explode(':', $line, 2);
-            if (trim($iface) === 'lo') {
-                continue;
-            }
+            $iface = trim($iface);
             $f = preg_split('/\s+/', trim($rest));
             if (isset($f[$col]) && is_numeric($f[$col])) {
-                $sum += (float) $f[$col];
+                $rows[$iface] = (float) $f[$col];
+            }
+        }
+
+        $forced = trim((string) getenv('ROCKET_NET_IFACE'));
+        foreach ([$forced, self::defaultRouteIface()] as $name) {
+            if ($name !== '' && $name !== null && isset($rows[$name])) {
+                return $rows[$name];
+            }
+        }
+
+        $sum = 0.0;
+        $found = false;
+        foreach ($rows as $name => $v) {
+            if (!self::isVirtualIface($name)) {
+                $sum += $v;
+                $found = true;
+            }
+        }
+        if ($found) {
+            return $sum;
+        }
+        // nothing recognised: old behaviour (everything but loopback)
+        $sum = 0.0;
+        foreach ($rows as $name => $v) {
+            if ($name !== 'lo') {
+                $sum += $v;
             }
         }
         return $sum;

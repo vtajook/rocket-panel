@@ -361,6 +361,22 @@ class UserShell
      * Order: ROCKET_NET_IFACE env, the default-route interface, then the sum of
      * all non-virtual interfaces, then everything except loopback.
      */
+    /** one counter (column of /proc/net/dev) of one interface, or null */
+    private static function netRow($iface, $col)
+    {
+        foreach ((array) @file('/proc/net/dev', FILE_IGNORE_NEW_LINES) as $line) {
+            if (strpos($line, ':') === false) {
+                continue;
+            }
+            list($i, $rest) = explode(':', $line, 2);
+            if (trim($i) === $iface) {
+                $f = preg_split('/\s+/', trim($rest));
+                return (isset($f[$col]) && is_numeric($f[$col])) ? (float) $f[$col] : null;
+            }
+        }
+        return null;
+    }
+
     private static function netBytes($col)
     {
         $rows = [];
@@ -377,6 +393,28 @@ class UserShell
         }
 
         $forced = trim((string) getenv('ROCKET_NET_IFACE'));
+
+        // Users arriving over GRE tunnels from a relay: the main card carries every user byte twice
+        // (internet side + tunnel side), so RX ~ TX and the download/upload split is lost. Measure the
+        // tunnels from the users' side instead: download = tunnel TX (col 8), upload = tunnel RX (col 0).
+        if ($forced === '') {
+            $g = 0.0;
+            $n = 0;
+            foreach ($rows as $name => $v) {
+                $t = @file_get_contents('/sys/class/net/' . $name . '/type');
+                if ($t !== false && trim($t) === '778') {   // ARPHRD_IPGRE
+                    $other = self::netRow($name, $col === 0 ? 8 : 0);
+                    if ($other !== null) {
+                        $g += $other;
+                        $n++;
+                    }
+                }
+            }
+            if ($n > 0) {
+                return $g;
+            }
+        }
+
         foreach ([$forced, self::defaultRouteIface()] as $name) {
             if ($name !== '' && $name !== null && isset($rows[$name])) {
                 return $rows[$name];

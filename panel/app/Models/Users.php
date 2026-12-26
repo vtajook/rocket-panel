@@ -94,6 +94,9 @@ class Users extends \App\Models\BaseModel
         $columnsArr["desc"]             = getArrayValue($pdata, "desc");
         $columnsArr["traffic"]          = $pdata["traffic"] * 1024;
         $columnsArr["limit_users"]      = $pdata["limit_users"];
+        if (!$editId) {
+            $columnsArr["node_id"]      = $this->chooseNode($pdata);
+        }
 
         // a new account name on an existing account: the traffic record follows, and the server user is
         // recreated under the new name (a server user cannot be renamed while it is connected)
@@ -225,6 +228,7 @@ class Users extends \App\Models\BaseModel
         $columnsArr["status"]           = "active";
         $columnsArr["mobile"]           = "";
         $columnsArr["email"]            = "";
+        $columnsArr["node_id"]          = $this->chooseNode($pdata);
 
 
         $addedUsers     = 0;
@@ -276,6 +280,35 @@ class Users extends \App\Models\BaseModel
     /** reasons why some accounts of the last bulk run were not created */
     public $bulkErrors = [];
 
+    /**
+     * Server of a new account: the one picked in the form (managers only), else the node marked as default,
+     * else this server. Returns the node id or null (= this server).
+     */
+    public function chooseNode($pdata)
+    {
+        if (!\App\Libraries\Nodes::ensureSchema() || !\App\Libraries\Nodes::has()) {
+            return null;
+        }
+        $id = null;
+        $isManager = false;
+        try {
+            $me = \App\Agency\Agency::me();
+            $isManager = getAdminRole() == "admin" && (!$me || \App\Agency\Agency::isAdmin($me));
+        } catch (\Throwable $e) {
+        }
+        if ($isManager && isset($pdata["node_id"]) && $pdata["node_id"] !== "") {
+            $id = (int) $pdata["node_id"];
+            $n  = $id > 0 ? \App\Libraries\Nodes::find($id) : null;
+            if ($id > 0 && (!$n || (int) $n->enabled !== 1)) {
+                throw new \RuntimeException("سرور انتخاب‌شده یافت نشد");
+            }
+        }
+        if ($id === null) {
+            $id = \App\Libraries\Nodes::defaultNodeId();
+        }
+        return $id > 0 ? $id : null;
+    }
+
     public function dataTableList($pdata, $uid)
     {
         $select = [
@@ -294,6 +327,10 @@ class Users extends \App\Models\BaseModel
             "admins.fullname as admin_name",
             "traffics.total as consumer_traffic"
         ];
+
+        if (\App\Libraries\Nodes::ensureSchema()) {
+            $select[] = "users.node_id";
+        }
 
         $adminRole    = getAdminRole();
         $adminUname   = getAdminUsername();
@@ -368,6 +405,17 @@ class Users extends \App\Models\BaseModel
             }
         }
 
+        // filter by server: "master" = this server, a number = that node
+        if (isset($pdata["server"]) && $pdata["server"] !== "" && \App\Libraries\Nodes::ensureSchema()) {
+            if ($pdata["server"] === "master") {
+                $query->where(function ($q) {
+                    $q->whereNull("users.node_id")->orWhere("users.node_id", 0);
+                });
+            } else {
+                $query->where("users.node_id", (int) $pdata["server"]);
+            }
+        }
+
         $DataTable      = new \App\Libraries\DataTable($query, $pdata);
         $users          = $DataTable->query()->toArray();
 
@@ -429,7 +477,9 @@ class Users extends \App\Models\BaseModel
             $row['id']                      = $user["id"];
             $row['idx']                     = $num;
             $row['username']                = $user["username"];
-            $row['admin_name']              = $user["admin_name"];
+            // under the owner's name: which server holds the account (only when nodes exist)
+            $row['admin_name']              = $user["admin_name"] . (!empty($user["node_id"]) ? " · " . \App\Libraries\Nodes::label($user["node_id"]) : "");
+            $row['node_id']                 = isset($user["node_id"]) ? (int) $user["node_id"] : 0;
             $row['password']                = $user["password"];
             $row['limit_users']             = $user["limit_users"];
             $row['mobile']                  = $user["mobile"];
@@ -443,6 +493,18 @@ class Users extends \App\Models\BaseModel
             $row['consumer_traffic']        = (float) $user["consumer_traffic"];
             $row['traffic_format']          = $user["traffic"] ? formatTraffice($user["traffic"]) : "نامحدود";
             $row['consumer_traffic_format'] = formatTraffice((float) $user["consumer_traffic"]);
+            // speed-limited by the stepped fair-use rule: say so (and the speed) next to the usage
+            if ($user["status"] === "active") {
+                try {
+                    $fr = \App\Libraries\FairUse::previewRate($username, (int) $user["start_date"], (float) $user["consumer_traffic"]);
+                } catch (\Throwable $e) {
+                    $fr = null;
+                }
+                if ($fr !== null) {
+                    $row['fair_rate']               = $fr;
+                    $row['consumer_traffic_format'] .= ' <span class="badge bg-danger-subtle text-danger-emphasis">محدود · ' . rtrim(rtrim(number_format((float) $fr, 2, ".", ""), "0"), ".") . ' Mbit</span>';
+                }
+            }
             $row['diffrence_date']          = $diffrenceDate;
             $row['remaining_days']          = $remainingDays;
             $row['online_users']            = $usersOnline;
@@ -607,6 +669,7 @@ class Users extends \App\Models\BaseModel
         $userInfo = $this->getInfo($userId);
         if ($userInfo) {
             $username = $userInfo->username;
+            \App\Libraries\Nodes::hint($username, (int) $userInfo->node_id);   // the row is deleted before the server user
 
             $this->where("id", $userId)->delete();
             \App\Models\Traffics::where("username", $userInfo->username)->delete();

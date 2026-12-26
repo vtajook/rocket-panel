@@ -48,6 +48,49 @@ $agPlans = ($agMe && !$userId) ? \App\Agency\Agency::plansFor($agMe) : [];
         </div>
         <div class="modal-body">
             <form id="user-form" method="<?= $formMethod ?>" action="<?= $formAction ?>">
+                <?php if (!$agMe && getAdminRole() == "admin" && \App\Libraries\Nodes::ensureSchema() && \App\Libraries\Nodes::has()) {
+                    $curNode = (int) getArrayValue($userValues, "node_id");
+                ?>
+                    <?php if (!$userId) { ?>
+                    <div class="form-group mb-2">
+                        <label class="form-label">سرور (نود)</label>
+                        <select name="node_id" class="form-select">
+                            <option value="">پیش‌فرض پنل</option>
+                            <option value="0">مستر (همین سرور)</option>
+                            <?php foreach (\App\Libraries\Nodes::all() as $nd) { if ((int) $nd->enabled !== 1) { continue; } ?>
+                                <option value="<?= (int) $nd->id ?>"><?= htmlspecialchars($nd->name) ?></option>
+                            <?php } ?>
+                        </select>
+                    </div>
+                    <?php } else { ?>
+                    <div class="form-group mb-2">
+                        <label class="form-label">سرور فعلی: <b><?= $curNode ? htmlspecialchars(\App\Libraries\Nodes::label($curNode)) : "مستر" ?></b></label>
+                        <div class="input-group">
+                            <select id="move-node-id" class="form-select">
+                                <option value="0" <?= $curNode ? "" : "disabled" ?>>مستر (همین سرور)</option>
+                                <?php foreach (\App\Libraries\Nodes::all() as $nd) { if ((int) $nd->enabled !== 1 || (int) $nd->id === $curNode) { continue; } ?>
+                                    <option value="<?= (int) $nd->id ?>"><?= htmlspecialchars($nd->name) ?></option>
+                                <?php } ?>
+                            </select>
+                            <button type="button" class="btn btn-outline-primary" id="btn-move-user" data-id="<?= (int) $userId ?>">انتقال</button>
+                        </div>
+                        <div class="form-text">کاربر با مصرف و تاریخ‌هایش به آن سرور می‌رود؛ اتصال‌های فعلی قطع می‌شود و لینک اتصال عوض می‌شود.</div>
+                    </div>
+                    <script>
+                        $("#btn-move-user").on("click", function() {
+                            var b = $(this), to = $("#move-node-id").val();
+                            if (!confirm("کاربر منتقل شود؟")) { return; }
+                            b.prop("disabled", true);
+                            $.post(baseUrl("ajax/users/" + b.data("id") + "/move"), {node_id: to}).done(function() {
+                                alert("منتقل شد"); location.reload();
+                            }).fail(function(x) {
+                                b.prop("disabled", false);
+                                alert(x.responseJSON && x.responseJSON.messages ? x.responseJSON.messages[0] : "خطا");
+                            });
+                        });
+                    </script>
+                    <?php } ?>
+                <?php } ?>
                 <?php if ($agMe && !$userId) { ?>
                     <div class="form-group mb-2">
                         <?php if ($agPlans) { ?>

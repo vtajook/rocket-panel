@@ -38,6 +38,12 @@
                         </a>
                     </li>
                     <li>
+                        <a href="<?= baseUrl("nodes") ?>" class="nav-link <?= $activeMenu == "nodes" ? "active" : "link-body-emphasis" ?>">
+                            <?= inlineIcon("server", "menu-icon") ?>
+                            نودها
+                        </a>
+                    </li>
+                    <li>
                         <a href="<?= baseUrl("update") ?>" class="nav-link <?= $activeMenu == "update" ? "active" : "link-body-emphasis" ?>">
                             <?= inlineIcon("power-off", "menu-icon") ?>
                             بروزرسانی پنل

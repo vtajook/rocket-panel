@@ -297,9 +297,78 @@ class FairUse
     }
 
     /** one cron run: work out who is limited and put the filters on the interfaces */
+    /** read-only: the speed (Mbit/s) an account is limited to right now, or null (used by the users list) */
+    public static function previewRate($username, $anchor, $totalMb)
+    {
+        static $s = null, $months = null;
+        if ($s === null) {
+            $s      = self::settings();
+            $months = $s['enabled'] ? self::readJson('fair_use_months.json') : [];
+        }
+        if (!$s['enabled'] || $anchor < 1) {
+            return null;
+        }
+        $copy = $months;                       // monthUsage updates its array: work on a copy, never save it
+        $used = self::monthUsage($username, (int) $anchor, (float) $totalMb, time(), $copy);
+        return self::rateFor($used, $s['tiers']);
+    }
+
+    /** accounts that live on a node: the node agent applies the limit; here only the per-account rate is worked out and sent */
+    private static function tickNodes($s, $now)
+    {
+        if (!\App\Libraries\Nodes::has()) {
+            return;
+        }
+        $st   = self::readJson('fair_use_nodes.json');       // nodeId => [sig, ts]
+        $months = null;
+        foreach (\App\Libraries\Nodes::all() as $node) {
+            $id = (int) $node->id;
+            if ((int) $node->enabled !== 1) {
+                continue;
+            }
+            $limits = [];
+            if ($s['enabled']) {
+                if ($months === null) {
+                    $months = self::readJson('fair_use_months.json');
+                }
+                $rows = db('users')->leftJoin('traffics', 'traffics.username', '=', 'users.username')
+                    ->where('users.node_id', $id)->where('users.status', 'active')->where('users.start_date', '>', 0)
+                    ->select('users.username', 'users.start_date', 'traffics.total')->get();
+                foreach ($rows as $r) {
+                    $used = self::monthUsage($r->username, (int) $r->start_date, (float) $r->total, $now, $months);
+                    $rate = self::rateFor($used, $s['tiers']);
+                    if ($rate !== null) {
+                        $limits[$r->username] = $rate;
+                    }
+                }
+            }
+            ksort($limits);
+            $sig  = sha1(json_encode($limits));
+            $prev = isset($st[$id]) ? $st[$id] : null;
+            if ($prev && $prev[0] === $sig && $now - (int) $prev[1] < 60) {
+                continue;
+            }
+            if (!$s['enabled'] && $prev && $prev[0] === $sig) {
+                continue;             // already told the node "no limits"
+            }
+            if (\App\Libraries\Nodes::pushLimits($node, $limits)) {
+                $st[$id] = [$sig, $now];
+            }
+        }
+        if ($months !== null) {
+            self::writeJson('fair_use_months.json', $months);
+        }
+        self::writeJson('fair_use_nodes.json', $st);
+    }
+
     public static function tick()
     {
         $s       = self::settings();
+        try {
+            self::tickNodes($s, time());
+        } catch (\Throwable $e) {
+            @error_log('fair-use nodes: ' . $e->getMessage());
+        }
         $applied = self::readJson('fair_use_applied.json');       // dev => signature
         if (!$s['enabled'] && !$applied) {
             return;
@@ -388,7 +457,7 @@ class FairUse
                 unset($applied[$dev]);
                 $error = $msg !== '' ? $msg : ('tc exit ' . $rc);
                 if (stripos($error, 'password') !== false || stripos($error, 'sudo') !== false) {
-                    $error = 'اجازهٔ sudo برای tc نیست؛ یک بار «بروزرسانی پنل» را بزنید (یا bash /root/rocket-install.sh --update).';
+                    $error = 'اجازهٔ sudo برای tc نیست؛ پنل خودش در چند دقیقه این را اصلاح می‌کند (بروزرسانی خودکار)؛ اگر نشد: rocket-panel --update';
                 }
                 @error_log('fair-use tc ' . $dev . ': ' . $error);
             }

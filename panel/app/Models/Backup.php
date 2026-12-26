@@ -702,7 +702,14 @@ class Backup extends \App\Models\BaseModel
         $invalid = [];
         $budget  = microtime(true) + 22;     // one cron run never works longer than this
         // only the two columns needed, no join: this runs every minute
-        foreach (db('users')->where('status', 'active')->select('username', 'password')->get() as $user) {
+        $localOnly = db('users')->where('status', 'active');
+        if (\App\Libraries\Nodes::ensureSchema()) {
+            // accounts that live on a node are never created on this server
+            $localOnly->where(function ($q) {
+                $q->whereNull('node_id')->orWhere('node_id', 0);
+            });
+        }
+        foreach ($localOnly->select('username', 'password')->get() as $user) {
             if (isset($existing[$user->username]) || (string) $user->password === '') {
                 continue;
             }

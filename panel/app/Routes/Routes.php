@@ -15,6 +15,12 @@ try {
 } catch (\Exception $e) {
 }
 
+// nodes: nodes table + users.node_id (idempotent, adds only)
+try {
+	\App\Libraries\Nodes::ensureSchema();
+} catch (\Throwable $e) {
+}
+
 $app->add(new \App\Middlewares\OptionsMethodCheck);
 
 $uController = new \App\Controllers\Users($container);

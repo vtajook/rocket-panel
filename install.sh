@@ -911,6 +911,88 @@ do_uninstall() {
     green "Panel removed."
 }
 
+# ---------------------------------------------------------------- node (a server that only holds SSH accounts for a master panel)
+do_node() {
+    need_root
+    local conf=/etc/rocket-node/config.json cert=/etc/rocket-node/cert.pem key=/etc/rocket-node/key.pem
+    local sp up ap apikey fp ip
+    mkdir -p /etc/rocket-node /var/lib/rocket-node
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -y >/dev/null 2>&1
+    apt-get install -y python3 openssl iproute2 curl adduser passwd procps ca-certificates >/dev/null 2>&1
+    command -v python3 >/dev/null 2>&1 || { red "python3 could not be installed"; return 1; }
+    grep -qx "/usr/sbin/nologin" /etc/shells || echo "/usr/sbin/nologin" >> /etc/shells
+    fetch_code || return 1
+    [ -f "$SRC/node/rocket_node_agent.py" ] || { red "node agent is missing in the download"; rm -rf "$TMP"; return 1; }
+
+    if [ -f "$conf" ]; then
+        sp=$(python3 -c "import json;print(json.load(open('$conf')).get('ssh_public',22))")
+        up=$(python3 -c "import json;print(json.load(open('$conf')).get('udp_public',7300))")
+        ap=$(python3 -c "import json;print(json.load(open('$conf')).get('port',8444))")
+        apikey=$(python3 -c "import json;print(json.load(open('$conf'))['api_key'])")
+        yellow "Existing node found: only the agent is updated (key, certificate and ports stay)."
+    else
+        ask sp "SSH port for customers" 22; valid_port "$sp" || { red "bad port"; return 1; }
+        ask up "UDPGW port" 7300; valid_port "$up" || { red "bad port"; return 1; }
+        ask ap "Agent (API) port" 8444; valid_port "$ap" || { red "bad port"; return 1; }
+        apikey=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+        python3 - "$conf" "$apikey" "$ap" "$sp" "$up" <<'PYEOF'
+import json, sys
+c, k, ap, sp, up = sys.argv[1:6]
+json.dump({"api_key": k, "port": int(ap), "listen": "0.0.0.0", "cert": "/etc/rocket-node/cert.pem",
+           "key": "/etc/rocket-node/key.pem", "ssh_public": int(sp), "udp_public": int(up), "sshd_port": int(sp)}, open(c, "w"))
+PYEOF
+        chmod 600 "$conf"
+        configure_ssh_port "$sp"
+        install_udpgw "$up"
+        configure_net
+        configure_sshd_tuning
+        touch_net_mark
+        configure_bbr
+        configure_quic_block
+        configure_sshd_lite
+        configure_logs
+        configure_rps
+        configure_sshd_malloc
+        timedatectl set-timezone Asia/Tehran >/dev/null 2>&1
+    fi
+    if [ ! -f "$cert" ] || [ ! -f "$key" ]; then
+        openssl req -x509 -newkey rsa:2048 -nodes -keyout "$key" -out "$cert" -days 3650 -subj "/CN=rocket-node" >/dev/null 2>&1
+        chmod 600 "$key"
+    fi
+    install -m 0755 "$SRC/node/rocket_node_agent.py" /usr/local/sbin/rocket-node-agent
+    install -m 0755 "$SRC/install.sh" /usr/local/sbin/rocket-node-install
+    cat > /etc/systemd/system/rocket-node.service <<'UNIT_END'
+[Unit]
+Description=Rocket node agent
+After=network-online.target ssh.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/rocket-node-agent
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+UNIT_END
+    systemctl daemon-reload
+    systemctl enable rocket-node >/dev/null 2>&1
+    systemctl restart rocket-node
+    rm -rf "$TMP"
+    sleep 2
+    fp=$(openssl x509 -in "$cert" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')
+    ip=$(curl -s -m 5 -4 ipv4.icanhazip.com)
+    systemctl is-active --quiet rocket-node && green "Node agent is running." || red "Node agent did not start: journalctl -u rocket-node -n 30"
+    echo
+    echo "Add this node in the master panel (Nodes page):"
+    echo "  Agent URL   : https://${ip:-SERVER_IP}:$ap"
+    echo "  API key     : $apikey"
+    echo "  Fingerprint : $fp"
+    echo "  Customer SSH port $sp, UDPGW $up"
+    echo "  (open TCP $ap and $sp in the firewall; update later with: rocket-node-install --node)"
+}
+
 menu() {
     while true; do
         echo
@@ -919,6 +1001,7 @@ menu() {
         echo "2) Install"
         echo "3) Change panel username / password"
         echo "4) Uninstall"
+        echo "5) Install as a NODE (for a master panel)"
         echo "0) Exit"
         read -r -p "Choose: " c || exit 0
         case "$c" in
@@ -926,6 +1009,7 @@ menu() {
             2) do_install ;;
             3) do_change_login ;;
             4) do_uninstall ;;
+            5) do_node ;;
             0) exit 0 ;;
             *) red "Invalid choice" ;;
         esac
@@ -934,6 +1018,7 @@ menu() {
 
 case "$1" in
     --update) do_update ;;
+    --node) do_node ;;
     "") menu ;;
-    *) echo "usage: $0 [--update]"; exit 1 ;;
+    *) echo "usage: $0 [--update | --node]"; exit 1 ;;
 esac

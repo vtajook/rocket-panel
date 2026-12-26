@@ -60,6 +60,7 @@ class Users extends BaseController
         $viewData["activeStatus"]   = $status;
         $viewData["ownerFilter"]    = getAdminRole() == "admin" ? (string) session()->get("users_owner") : "";
         $viewData["ownerList"]      = getAdminRole() == "admin" ? db('admins')->orderBy('username')->pluck('username')->toArray() : [];
+        $viewData["nodeList"]       = (getAdminRole() == "admin" && \App\Libraries\Nodes::ensureSchema()) ? \App\Libraries\Nodes::all() : [];
         $viewData["canFairUse"]     = getAdminRole() == "admin" && $this->agent() === null;
         $viewData["pageTitle"]      = "مدیریت کاربران";
         $viewData["viewContent"]    = "users/index.php";
@@ -213,9 +214,31 @@ class Users extends BaseController
             }
         } catch (AgencyException $err) {
             return $this->fail($response, $err->getMessage());
+        } catch (\RuntimeException $err) {
+            // e.g. the node could not be reached: say it
+            return $this->fail($response, $err->getMessage());
         } catch (\Exception $err) {
             return $this->fail($response, "در افزودن کاربر خطایی رخ داد. لطفا دوباره امتحان کنید");
         }
+    }
+
+    /** move an account to another server (0 = this server); managers only */
+    public function ajaxMoveUser($request, $response, $args)
+    {
+        if ($this->agent() || getAdminRole() !== "admin") {
+            return $this->fail($response, "دسترسی ندارید", 403);
+        }
+        $pdata = (array) $request->getParsedBody();
+        $row   = db('users')->where('id', (int) $args['id'])->first();
+        if (!$row) {
+            return $this->fail($response, "کاربر یافت نشد", 404);
+        }
+        try {
+            \App\Libraries\Nodes::moveUser($row, isset($pdata['node_id']) ? (int) $pdata['node_id'] : 0);
+        } catch (\Throwable $e) {
+            return $this->fail($response, $e->getMessage());
+        }
+        return $response->withStatus(200)->withJson(["status" => "success"]);
     }
 
     public function ajaxSaveRenewal($request, $response, $args)
@@ -413,6 +436,7 @@ class Users extends BaseController
             foreach ($rows as $row) {
                 // the query already limited the rows to what this person may delete
                 try {
+                    \App\Libraries\Nodes::hint($row->username, (int) db('users')->where('id', $row->id)->value('node_id'));
                     db('users')->where('id', $row->id)->delete();
                     \App\Models\Traffics::where('username', $row->username)->delete();
                     \App\Libraries\UserShell::deleteUser($row->username);
@@ -535,14 +559,21 @@ class Users extends BaseController
                 continue;
             }
             foreach ($sessions as $session) {
-                $allowed[intval($session["pid"])] = $username;
+                // a session of a node account has a pid like "n3:1234"
+                $allowed[(string) $session["pid"]] = $username;
             }
         }
 
         $pids = [];
         foreach ($pdata["pids"] as $pid) {
-            $pid = intval($pid);
-            if ($pid > 1 && isset($allowed[$pid])) {
+            $pid = (string) $pid;
+            if (\App\Libraries\Nodes::parsePid($pid) === null) {
+                $pid = (string) intval($pid);
+                if (intval($pid) <= 1) {
+                    continue;
+                }
+            }
+            if (isset($allowed[$pid])) {
                 $pids[] = $pid;
                 if ($this->agent()) {
                     Agency::log('user.kill', $allowed[$pid]);

@@ -26,12 +26,14 @@ class Cronjob extends \App\Models\BaseModel
             'syncSysUsers'      => 60,
             'limitedTraffic'    => 5,
             'fairUse'           => 10,
+            'nodeSync'          => 5,
+            'nodeReconcile'     => 60,
             'appLastVersion'    => 86400,
             'tgBackup'          => 10,
             'tgUsage'           => 60,
             'tgExpiry'          => 900,
             'reapInactive'      => 300,
-            'netTuneOnce'       => 600
+            'netTuneOnce'       => 60
         ];
 
 
@@ -75,6 +77,66 @@ class Cronjob extends \App\Models\BaseModel
         }
     }
 
+
+    /**
+     * Nodes: read every node's per-account traffic and online list, add the new traffic to the same tables
+     * the local accounting uses, and keep the online list for the "online users" pages and the multi-user rule.
+     */
+    public function nodeSync()
+    {
+        if (!\App\Libraries\Nodes::has()) {
+            return;
+        }
+        $lock = @fopen(PATH_STORAGE . DS . "node_sync.lock", "c");
+        if ($lock && !@flock($lock, LOCK_EX | LOCK_NB)) {
+            return;                // the previous run is still talking to a slow node
+        }
+        try {
+            $res = \App\Libraries\Nodes::pollAll();
+            if ($res["polled"] === 0 && !$res["deltas"]) {
+                \App\Libraries\Nodes::saveOnline([]);
+                return;
+            }
+            $mb  = 1048576;
+            $now = time();
+            if ($res["deltas"]) {
+                \App\Models\Traffics::ensureDaily();
+                $conn = \Illuminate\Database\Capsule\Manager::connection();
+                $conn->beginTransaction();
+                try {
+                    $this->saveTrafficBatch($res["deltas"], $mb, $now);
+                    $sumDl = 0;
+                    $sumUl = 0;
+                    foreach ($res["deltas"] as $d) {
+                        $sumDl += $d[0] / $mb;
+                        $sumUl += $d[1] / $mb;
+                    }
+                    \App\Models\Traffics::addDaily($sumDl, $sumUl, $now);
+                    $conn->commit();
+                } catch (\Throwable $e) {
+                    $conn->rollBack();
+                    @error_log("nodeSync: " . $e->getMessage());
+                    return;        // the baseline stays: the same traffic is counted again next time
+                }
+            }
+            \App\Libraries\Nodes::commit($res["state"]);
+            \App\Libraries\Nodes::saveOnline($res["online"]);
+        } finally {
+            if ($lock) {
+                @flock($lock, LOCK_UN);
+                @fclose($lock);
+            }
+        }
+    }
+
+    /** every minute: make each node match the active accounts assigned to it */
+    public function nodeReconcile()
+    {
+        if (!\App\Libraries\Nodes::has()) {
+            return;
+        }
+        \App\Libraries\Nodes::reconcile();
+    }
 
     /** stepped fair-use speed limit (settings: users page, "محدودیت سرعت") */
     public function fairUse()
@@ -287,7 +349,7 @@ class Cronjob extends \App\Models\BaseModel
             }
         }
 
-        $stateFile = PATH_STORAGE . DS . "traffic_state.json";
+        $stateFile = PATH_STORAGE . DS . "traffic_state2.json";
         $hadState  = is_file($stateFile);
         $old       = $hadState ? json_decode((string) @file_get_contents($stateFile), true) : [];
         $old       = is_array($old) ? $old : [];
@@ -302,7 +364,12 @@ class Cronjob extends \App\Models\BaseModel
                     break;
                 }
             }
-            $key = $conn["peer"] . "|" . implode(",", $conn["pids"]);
+            $key = $conn["peer"];     // ip:port is unique per established connection; the pid list can change after login, so it is not part of the key
+            // a connection not yet matched to an account (login still in progress, online snapshot a moment old)
+            // keeps NO baseline: its bytes are counted in full as soon as it is matched, instead of being lost
+            if ($user === null && $hadState) {
+                continue;
+            }
             $new[$key] = [$conn["acked"], $conn["recv"]];
             if ($user === null || !$hadState) {
                 continue;

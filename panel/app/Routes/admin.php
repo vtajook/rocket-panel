@@ -34,6 +34,7 @@ $adminPanel = $app->group('', function () use ($app) {
     });
 
     $app->get('/update',                        'App\Controllers\Updater:index');
+    $app->get('/nodes',                         'App\Controllers\Nodes:index');
 
     // agency (resellers). Manager-only except /agency/my... and /agency/back
     $app->group('/agency', function () use ($app) {
@@ -100,9 +101,20 @@ $adminPanel = $app->group('', function () use ($app) {
                 $app->put('/toggle-active',     'App\Controllers\Users:ajaxToggleUserActive');
                 $app->put('/reset-traffic',     'App\Controllers\Users:ajaxResetUserTraffic');
                 $app->put('/renewal',           'App\Controllers\Users:ajaxSaveRenewal');
+                $app->post('/move',             'App\Controllers\Users:ajaxMoveUser');
             });
         });
 
+
+        $app->group('/nodes', function () use ($app) {
+            $app->post('',                      'App\Controllers\Nodes:ajaxSave');
+            $app->post('/{id:[0-9]+}',          'App\Controllers\Nodes:ajaxSave');
+            $app->post('/{id:[0-9]+}/toggle',   'App\Controllers\Nodes:ajaxToggle');
+            $app->post('/{id:[0-9]+}/default',  'App\Controllers\Nodes:ajaxDefault');
+            $app->post('/{id:[0-9]+}/test',     'App\Controllers\Nodes:ajaxTest');
+            $app->post('/{id:[0-9]+}/delete',   'App\Controllers\Nodes:ajaxDelete');
+            $app->post('/{id:[0-9]+}/move-all', 'App\Controllers\Nodes:ajaxMoveAll');
+        });
 
         $app->group('/pages', function () use ($app) {
             $app->get('/filtering',              'App\Controllers\Pages:ajaxFilteringDate');

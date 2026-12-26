@@ -353,26 +353,41 @@ function getCurrentDate()
     return  jdate()->format("d F Y");
 }
 
+/** where this account connects: [host, ssh port, udp port] - the node's own address for node accounts */
+function userEndpoint($userInfo)
+{
+    $nid = is_object($userInfo) ? ($userInfo->node_id ?? 0) : ($userInfo["node_id"] ?? 0);
+    if ((int) $nid > 0) {
+        $c = \App\Libraries\Nodes::connectInfo((int) $nid);
+        if ($c) {
+            return [$c["host"], $c["ssh"], $c["udp"]];
+        }
+    }
+    return [configHost(), (int) getenv("PORT_SSH"), (int) getenv("PORT_UDP")];
+}
+
 /** link for NetMod (and most SSH apps): ssh://user:pass@host:port#name */
 function netmodLink($userInfo, $remark = null)
 {
     $remark = $remark === null ? $userInfo->username : $remark;
+    list($epHost, $epSsh) = userEndpoint($userInfo);
     return "ssh://" . rawurlencode($userInfo->username) . ":" . rawurlencode($userInfo->password)
-        . "@" . configHost() . ":" . getenv("PORT_SSH") . "#" . rawurlencode($remark);
+        . "@" . $epHost . ":" . $epSsh . "#" . rawurlencode($remark);
 }
 
 /** link for NPV Tunnel: npvt-ssh:// + base64 of the profile (text fields are wrapped as "npvs1:" + base64) */
 function npvLink($userInfo, $remark = null)
 {
     $remark = $remark === null ? $userInfo->username : $remark;
+    list($epHost, $epSsh, $epUdp) = userEndpoint($userInfo);
     $enc = function ($v) {
         return "npvs1:" . base64_encode((string) $v);
     };
     $profile = [
         "sshConfigType"           => $enc("SSH-Direct"),
         "remarks"                 => $enc($remark),
-        "sshHost"                 => $enc(configHost()),
-        "sshPort"                 => (int) getenv("PORT_SSH"),
+        "sshHost"                 => $enc($epHost),
+        "sshPort"                 => (int) $epSsh,
         "sshUsername"             => $enc($userInfo->username),
         "sshPassword"             => $enc($userInfo->password),
         "sshAuthMethod"           => $enc("PASSWORD"),
@@ -389,7 +404,7 @@ function npvLink($userInfo, $remark = null)
         "dnsServer"               => "",
         "nameserver"              => "",
         "publicKey"               => "",
-        "udpgwPort"               => (int) getenv("PORT_UDP"),
+        "udpgwPort"               => (int) $epUdp,
         "udpgwTransparentDNS"     => true,
     ];
     return "npvt-ssh://" . base64_encode(json_encode($profile, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
@@ -592,14 +607,13 @@ function getServerName()
 
 function getUserConfig($user)
 {
-    $sshPort      = getenv("PORT_SSH");
-    $udpPort      = getenv("PORT_UDP");
+    list($epHost, $sshPort, $udpPort) = userEndpoint($user);
 
     $host         = panelHost();
     $baseUrl      = (isset($_SERVER['HTTPS']) ? "https://$host" : "http://$host");
     $userLink     = "$baseUrl/account/" . $user->token;
     return [
-        "host"          => configHost(),
+        "host"          => $epHost,
         "public_link"   => $userLink,
         "ssh_port"      => $sshPort,
         "udp_port"      => $udpPort,

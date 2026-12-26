@@ -98,6 +98,18 @@
                         </select>
                     </div>
                 </div>
+                <?php if (!empty($nodeList)) { ?>
+                <div class="col-6 col-lg-2">
+                    <div class="form-group mb-1">
+                        <label>سرور</label>
+                        <select name="server" class="form-select">
+                            <option value="">همه</option>
+                            <option value="master">مستر</option>
+                            <?php foreach ($nodeList as $nd) { ?><option value="<?= (int) $nd->id ?>"><?= htmlspecialchars($nd->name) ?></option><?php } ?>
+                        </select>
+                    </div>
+                </div>
+                <?php } ?>
                 <div class="col-6 col-lg-2">
                     <div class="form-group mb-1">
                         <label>مرتب‌سازی مصرف</label>

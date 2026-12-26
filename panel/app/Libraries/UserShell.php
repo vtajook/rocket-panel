@@ -69,7 +69,19 @@ class UserShell
         return (int) $ports[0];
     }
 
+    /** who is connected: this server's sockets plus the sessions the nodes reported a moment ago */
     public static function onlineUsers()
+    {
+        $online = self::localOnlineUsers();
+        foreach (\App\Libraries\Nodes::cachedOnline() as $name => $sessions) {
+            foreach ($sessions as $s) {
+                $online[$name][] = $s;
+            }
+        }
+        return $online;
+    }
+
+    public static function localOnlineUsers()
     {
         $port = self::sshdPort();
         if ($port >= 1) {
@@ -457,6 +469,14 @@ class UserShell
 
     public static function killUser($pid)
     {
+        $np = \App\Libraries\Nodes::parsePid($pid);
+        if ($np) {
+            $node = \App\Libraries\Nodes::find($np[0]);
+            if ($node) {
+                \App\Libraries\Nodes::killPids($node, [$np[1]]);
+            }
+            return;
+        }
         $pid = (int) $pid;
         if ($pid > 1) {
             self::shellExec("sudo kill -9 {$pid}");
@@ -566,7 +586,19 @@ class UserShell
         return $result;
     }
 
+    /** accounts that live on a node are handled by that node's agent; everything else stays on this server */
     public static function createUser($username, $password)
+    {
+        $node = \App\Libraries\Nodes::nodeFor($username);
+        if ($node) {
+            self::safeName($username);
+            \App\Libraries\Nodes::userCreate($node, $username, $password);   // throws when the node cannot be reached
+            return;
+        }
+        self::localCreateUser($username, $password);
+    }
+
+    public static function localCreateUser($username, $password)
     {
         self::safeName($username);
         $addUserCommand = "sudo adduser $username --force-badname --shell /usr/sbin/nologin &";
@@ -580,10 +612,21 @@ class UserShell
 
     public static function updateUserPassword($username, $password)
     {
+        $node = \App\Libraries\Nodes::nodeFor($username);
+        if ($node) {
+            self::safeName($username);
+            \App\Libraries\Nodes::userPassword($node, $username, $password);
+            return;
+        }
+        self::localUpdateUserPassword($username, $password);
+    }
+
+    public static function localUpdateUserPassword($username, $password)
+    {
         self::safeName($username);
         $setPasswordCommand = self::passwordCommand($username, $password);
         self::shellExec($setPasswordCommand);
-        self::userKill($username);
+        self::localUserKill($username);
     }
 
     /** does this account exist on the server? (reads /etc/passwd itself, never a cached answer) */
@@ -607,6 +650,17 @@ class UserShell
 
     public static function deleteUser($username, $permanentDel = true)
     {
+        $node = \App\Libraries\Nodes::nodeFor($username);
+        if ($node) {
+            self::safeName($username);
+            \App\Libraries\Nodes::userDelete($node, $username);
+            return;
+        }
+        self::localDeleteUser($username, $permanentDel);
+    }
+
+    public static function localDeleteUser($username, $permanentDel = true)
+    {
         self::safeName($username);
         // an expired / never-created account has no server user: skip the useless sudo calls
         if (!self::userExists($username)) {
@@ -618,7 +672,7 @@ class UserShell
         // kill, delete, and make sure it is really gone: `userdel` refuses while a process of the
         // account is still dying, and an account left behind could simply log in again
         for ($try = 0; $try < 3; $try++) {
-            self::userKill($username);
+            self::localUserKill($username);
             self::shellExec($try === 0 ? "sudo userdel -r {$username}" : "sudo userdel -f -r {$username}");
             if (isDevMode() || !self::userExists($username)) {
                 self::pendingRemove($username);
@@ -707,11 +761,21 @@ class UserShell
         if (!in_array($username, self::pendingList(), true)) {
             return false;
         }
-        self::deleteUser($username);
+        self::localDeleteUser($username);
         return !self::userExists($username);
     }
 
     public static function userKill($username)
+    {
+        $node = \App\Libraries\Nodes::nodeFor($username);
+        if ($node) {
+            \App\Libraries\Nodes::userKill($node, $username);
+            return;
+        }
+        self::localUserKill($username);
+    }
+
+    public static function localUserKill($username)
     {
         self::shellExec("sudo killall -u {$username}");
         self::shellExec("sudo pkill -u {$username}");
@@ -731,6 +795,26 @@ class UserShell
 
     public static function disableMultiUser($username, $users = [], $limitUsers = 1)
     {
+        // sessions of a node account: the same rule, the kill goes to the node
+        $first = reset($users);
+        if ($first && \App\Libraries\Nodes::parsePid(isset($first["pid"]) ? $first["pid"] : null)) {
+            $byNode = [];
+            foreach ((array) $users as $u) {
+                $np = \App\Libraries\Nodes::parsePid(isset($u["pid"]) ? $u["pid"] : null);
+                if ($np && $np[1] > 1) {
+                    $byNode[$np[0]][$np[1]] = $np[1];
+                }
+            }
+            foreach ($byNode as $nid => $list) {
+                sort($list, SORT_NUMERIC);
+                $extra = array_slice($list, max(1, intval($limitUsers)));
+                $node  = \App\Libraries\Nodes::find($nid);
+                if ($extra && $node) {
+                    \App\Libraries\Nodes::killPids($node, $extra);
+                }
+            }
+            return;
+        }
         // Keep the oldest connections (up to the limit) and kill only the extra ones
         $pids = [];
         foreach ((array) $users as $u) {

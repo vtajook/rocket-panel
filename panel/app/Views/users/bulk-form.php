@@ -9,6 +9,18 @@
         </div>
         <div class="modal-body">
             <form id="bulk-users-form" method="post" action="<?= baseUrl("ajax/users/bulk/create") ?>">
+                <?php if (getAdminRole() == "admin" && !\App\Agency\Agency::me() && \App\Libraries\Nodes::ensureSchema() && \App\Libraries\Nodes::has()) { ?>
+                    <div class="form-group mb-2">
+                        <label class="form-label">سرور (نود)</label>
+                        <select name="node_id" class="form-select">
+                            <option value="">پیش‌فرض پنل</option>
+                            <option value="0">مستر (همین سرور)</option>
+                            <?php foreach (\App\Libraries\Nodes::all() as $nd) { if ((int) $nd->enabled !== 1) { continue; } ?>
+                                <option value="<?= (int) $nd->id ?>"><?= htmlspecialchars($nd->name) ?></option>
+                            <?php } ?>
+                        </select>
+                    </div>
+                <?php } ?>
                 <div class="row">
                     <div class="col-lg-12">
                         <div class="form-group mb-2">

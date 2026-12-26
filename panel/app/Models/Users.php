@@ -405,6 +405,12 @@ class Users extends \App\Models\BaseModel
             }
         }
 
+        // only the accounts that the stepped speed limit is slowing down right now
+        if (!empty($pdata["only_limited"])) {
+            $lim = \App\Libraries\FairUse::limitedUsernames();
+            $query->whereIn("users.username", $lim ? $lim : [""]);
+        }
+
         // filter by server: "master" = this server, a number = that node
         if (isset($pdata["server"]) && $pdata["server"] !== "" && \App\Libraries\Nodes::ensureSchema()) {
             if ($pdata["server"] === "master") {

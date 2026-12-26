@@ -112,6 +112,15 @@
                 <?php } ?>
                 <div class="col-6 col-lg-2">
                     <div class="form-group mb-1">
+                        <label>محدودیت سرعت</label>
+                        <select name="only_limited" class="form-select">
+                            <option value="">همه</option>
+                            <option value="1">فقط محدودشده‌ها</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="col-6 col-lg-2">
+                    <div class="form-group mb-1">
                         <label>مرتب‌سازی مصرف</label>
                         <select name="sort_usage" class="form-select">
                             <option value="">پیش‌فرض (جدیدترین)</option>

@@ -297,26 +297,31 @@ class FairUse
     }
 
     /** one cron run: work out who is limited and put the filters on the interfaces */
-    /** read-only: how many active accounts are limited by the rule right now (online or not) */
-    public static function countLimited()
+    /** read-only: usernames of the active accounts limited by the rule right now (online or not) */
+    public static function limitedUsernames()
     {
         $s = self::settings();
         if (!$s['enabled']) {
-            return 0;
+            return [];
         }
         $months = self::readJson('fair_use_months.json');
         $now = time();
-        $n = 0;
+        $out = [];
         $rows = db('users')->leftJoin('traffics', 'traffics.username', '=', 'users.username')
             ->where('users.status', 'active')->where('users.start_date', '>', 0)
             ->select('users.username', 'users.start_date', 'traffics.total')->get();
         foreach ($rows as $r) {
             $used = self::monthUsage($r->username, (int) $r->start_date, (float) $r->total, $now, $months);
             if (self::rateFor($used, $s['tiers']) !== null) {
-                $n++;
+                $out[] = $r->username;
             }
         }
-        return $n;
+        return $out;
+    }
+
+    public static function countLimited()
+    {
+        return count(self::limitedUsernames());
     }
 
     /** read-only: the speed (Mbit/s) an account is limited to right now, or null (used by the users list) */

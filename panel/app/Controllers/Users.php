@@ -60,6 +60,7 @@ class Users extends BaseController
         $viewData["activeStatus"]   = $status;
         $viewData["ownerFilter"]    = getAdminRole() == "admin" ? (string) session()->get("users_owner") : "";
         $viewData["ownerList"]      = getAdminRole() == "admin" ? db('admins')->orderBy('username')->pluck('username')->toArray() : [];
+        $viewData["canFairUse"]     = getAdminRole() == "admin" && $this->agent() === null;
         $viewData["pageTitle"]      = "مدیریت کاربران";
         $viewData["viewContent"]    = "users/index.php";
         $viewData["activeMenu"]     = "users";
@@ -427,6 +428,37 @@ class Users extends BaseController
         }
         Agency::log(!empty($pdata['never']) ? 'user.purge_never' : 'user.purge', null, ['deleted' => $done]);
         return $response->withStatus(200)->withJson(["status" => "success", "count" => $done]);
+    }
+
+    /** stepped fair-use speed limit: current settings (managers only) */
+    public function ajaxFairUseGet($request, $response, $args)
+    {
+        if ($this->agent() || getAdminRole() !== "admin") {
+            return $this->fail($response, "دسترسی ندارید", 403);
+        }
+        $st = \App\Libraries\FairUse::state();
+        return $response->withStatus(200)->withJson([
+            "status"      => "success",
+            "settings"    => \App\Libraries\FairUse::settings(),
+            "limited_now" => isset($st["users"]) ? (int) $st["users"] : 0,
+            "checked_at"  => isset($st["ts"]) ? (int) $st["ts"] : 0,
+            "error"       => isset($st["error"]) ? (string) $st["error"] : "",
+            "calc_traffic" => (int) \App\Models\Settings::getSetting("calc_traffic") !== 0,
+        ]);
+    }
+
+    public function ajaxFairUseSave($request, $response, $args)
+    {
+        if ($this->agent() || getAdminRole() !== "admin") {
+            return $this->fail($response, "دسترسی ندارید", 403);
+        }
+        $pdata = $request->getParsedBody();
+        try {
+            $s = \App\Libraries\FairUse::save(is_array($pdata) ? $pdata : []);
+        } catch (\Throwable $e) {
+            return $this->fail($response, $e->getMessage());
+        }
+        return $response->withStatus(200)->withJson(["status" => "success", "settings" => $s]);
     }
 
     public function ajaxUsersList($request, $response, $args)

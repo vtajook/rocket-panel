@@ -358,6 +358,16 @@ class Users extends \App\Models\BaseModel
             }
         }
 
+        // "sort by usage" filter: the heaviest (or lightest) users first; it goes before the table's own
+        // column order, so the column order only breaks ties
+        if (!empty($pdata["sort_usage"])) {
+            $dir = $pdata["sort_usage"] === "asc" ? "asc" : "desc";
+            $query->orderByRaw("COALESCE(cp_traffics.total, 0) " . $dir);
+            if (isset($pdata["order"])) {
+                $pdata["order"] = [];
+            }
+        }
+
         $DataTable      = new \App\Libraries\DataTable($query, $pdata);
         $users          = $DataTable->query()->toArray();
 

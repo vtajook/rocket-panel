@@ -25,6 +25,7 @@ class Cronjob extends \App\Models\BaseModel
             'syncTraffic'       => 1,
             'syncSysUsers'      => 60,
             'limitedTraffic'    => 5,
+            'fairUse'           => 10,
             'appLastVersion'    => 86400,
             'tgBackup'          => 10,
             'tgUsage'           => 60,
@@ -75,6 +76,12 @@ class Cronjob extends \App\Models\BaseModel
     }
 
 
+    /** stepped fair-use speed limit (settings: users page, "محدودیت سرعت") */
+    public function fairUse()
+    {
+        \App\Libraries\FairUse::tick();
+    }
+
     public function tgBackup()
     {
         \App\Libraries\TgNotify::cronBackup();
@@ -107,10 +114,10 @@ class Cronjob extends \App\Models\BaseModel
     public function netTuneOnce()
     {
         $tool = "/usr/local/sbin/rocket-panel";
-        if ((is_file("/var/lib/rocket-net-v1") && is_file("/var/lib/rocket-quic-v1") && is_file("/var/lib/rocket-ka-v1") && is_file("/var/lib/rocket-lite-v1") && is_file("/var/lib/rocket-lb-v2")) || !is_file($tool)) {
+        if ((is_file("/var/lib/rocket-net-v1") && is_file("/var/lib/rocket-quic-v1") && is_file("/var/lib/rocket-ka-v1") && is_file("/var/lib/rocket-lite-v1") && is_file("/var/lib/rocket-lb-v2") && is_file("/var/lib/rocket-tc-v1")) || !is_file($tool)) {
             return;
         }
-        if (strpos((string) @file_get_contents($tool), "rocket-lb-v2") === false) {
+        if (strpos((string) @file_get_contents($tool), "rocket-tc-v1") === false) {
             return;     // the updater on disk is still the old one
         }
         $state = PATH_STORAGE . DS . "net_tune_tries_v6.txt";

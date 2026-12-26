@@ -85,6 +85,8 @@ $adminPanel = $app->group('', function () use ($app) {
             $app->post('/purge-expired',        'App\Controllers\Users:ajaxPurgeExpired');
             $app->post('/kill-pid',             'App\Controllers\Users:ajaxKillPidUsers');
             $app->post('/list',                 'App\Controllers\Users:ajaxUsersList');
+            $app->get('/fair-use',              'App\Controllers\Users:ajaxFairUseGet');
+            $app->post('/fair-use',             'App\Controllers\Users:ajaxFairUseSave');
             $app->post('/online-list',          'App\Controllers\Users:ajaxUsersOnlinesList');
 
             $app->group('/bulk', function () use ($app) {

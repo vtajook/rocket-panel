@@ -146,6 +146,7 @@ www-data ALL=(ALL:ALL) NOPASSWD: /usr/bin/lsof, /usr/sbin/lsof, /usr/bin/ss, /us
 www-data ALL=(ALL:ALL) NOPASSWD: /usr/bin/sed, /usr/bin/rm, /usr/bin/mysqldump
 www-data ALL=(ALL:ALL) NOPASSWD: /usr/bin/systemctl restart sshd, /usr/bin/systemctl restart ssh, /usr/bin/systemctl daemon-reload, /usr/bin/systemctl restart videocall, /usr/bin/systemctl reboot
 www-data ALL=(ALL:ALL) NOPASSWD: /usr/local/sbin/rocket-panel --update, /usr/local/sbin/rocket-sshport
+www-data ALL=(ALL:ALL) NOPASSWD: /usr/sbin/tc, /sbin/tc
 EOF
     chmod 440 "$SUDOERS.new"
     if visudo -cf "$SUDOERS.new" >/dev/null 2>&1; then
@@ -839,9 +840,9 @@ EOF
 # lets the panel's update button run the root updater (only this one command)
 ensure_update_sudo() {
     local f=/etc/sudoers.d/rocket-panel-update
-    printf 'www-data ALL=(root) NOPASSWD: /usr/local/sbin/rocket-panel --update, /usr/bin/ss, /usr/sbin/ss, /usr/local/sbin/rocket-sshport\n' > "$f.new"
+    printf 'www-data ALL=(root) NOPASSWD: /usr/local/sbin/rocket-panel --update, /usr/bin/ss, /usr/sbin/ss, /usr/local/sbin/rocket-sshport, /usr/sbin/tc, /sbin/tc\n' > "$f.new"
     chmod 440 "$f.new"
-    if visudo -cf "$f.new" >/dev/null 2>&1; then mv -f "$f.new" "$f"; else rm -f "$f.new"; red "could not install the sudo rule for the update button"; fi
+    if visudo -cf "$f.new" >/dev/null 2>&1; then mv -f "$f.new" "$f"; touch /var/lib/rocket-tc-v1; else rm -f "$f.new"; red "could not install the sudo rule for the update button"; fi
 }
 
 do_update() { # panel files only

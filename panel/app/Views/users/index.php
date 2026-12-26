@@ -30,6 +30,12 @@
             <?php foreach ($ownerList as $o) { ?><option value="<?= htmlspecialchars($o) ?>" <?= $o === $ownerFilter ? 'selected' : '' ?>><?= htmlspecialchars($o) ?></option><?php } ?>
         </select>
         <?php } ?>
+        <?php if (!empty($canFairUse)) { ?>
+        <button class="btn btn-outline-primary btn-float-icon" id="btn-fair-use" type="button">
+            <?= inlineIcon("clock", "icon") ?>
+            محدودیت سرعت
+        </button>
+        <?php } ?>
         <button class="btn btn-outline-danger btn-float-icon" id="btn-purge-expired" type="button">
             <?= inlineIcon("trash", "icon") ?>
             حذف منقضی‌ها
@@ -92,6 +98,16 @@
                         </select>
                     </div>
                 </div>
+                <div class="col-6 col-lg-2">
+                    <div class="form-group mb-1">
+                        <label>مرتب‌سازی مصرف</label>
+                        <select name="sort_usage" class="form-select">
+                            <option value="">پیش‌فرض (جدیدترین)</option>
+                            <option value="desc">از پرمصرف به کم‌مصرف</option>
+                            <option value="asc">از کم‌مصرف به پرمصرف</option>
+                        </select>
+                    </div>
+                </div>
             </div>
         </form>
     </div>
@@ -103,6 +119,89 @@
         </table>
     </div>
 </div>
+
+
+<?php if (!empty($canFairUse)) { ?>
+<div class="modal" tabindex="-1" id="fair-use-modal">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">محدودیت سرعت پلکانی</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="small text-muted mb-2">
+                    وقتی روشن باشد، هر کاربری که مصرفِ <b>همین ماهِ سرویسش</b> از یک پله بگذرد با سرعت همان پله محدود می‌شود؛ هرچه بیشتر مصرف کند سرعت کمتر.
+                    ماه از تاریخ شروع سرویس حساب می‌شود و <b>هر ۳۰ روز مصرف از صفر شروع می‌شود</b> (پلن ۲ و ۳ ماهه هم هر ماه ریست می‌شود).
+                    خاموش = هیچ‌کس محدود نیست. هر دقیقه چند بار بررسی می‌شود.
+                </p>
+                <p class="small mb-2" id="fu-stats"></p>
+                <div class="alert alert-warning py-1 small mb-2" id="fu-warn" style="display:none"></div>
+                <div class="form-check form-switch mb-3">
+                    <input class="form-check-input" type="checkbox" id="fu-enabled">
+                    <label class="form-check-label" for="fu-enabled">فعال (برای همهٔ کاربران)</label>
+                </div>
+                <label class="mb-1">پله‌ها: بعد از این حجم (گیگ) ← این سرعت (مگابیت بر ثانیه)</label>
+                <div id="fu-tiers"></div>
+                <button type="button" class="btn btn-sm btn-outline-secondary mt-1" id="fu-add">+ افزودن پله</button>
+                <div class="form-text">مثال: ۷۰ گیگ ← ۳ ، ۱۰۰ گیگ ← ۲ ، ۱۳۰ گیگ ← ۱٫۵ (حداکثر ۶ پله، اعشار مجاز، حداقل ۰٫۵). سرعت برای هر اتصال (هر دستگاه) و در هر دو جهت است.</div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" id="fu-save" type="button">ذخیره</button>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+    $(function() {
+        var fuUrl = baseUrl("ajax/users/fair-use");
+        function fuRow(gb, mbit) {
+            var r = $('<div class="d-flex gap-2 align-items-center mb-1 fu-tier"></div>');
+            r.append($('<input class="form-control" inputmode="decimal" data-gb placeholder="گیگ">').val(gb));
+            r.append('<span>←</span>');
+            r.append($('<input class="form-control" inputmode="decimal" data-mbit placeholder="Mbit/s">').val(mbit));
+            r.append($('<button type="button" class="btn btn-sm btn-outline-danger">×</button>').on("click", function() {
+                if ($("#fu-tiers .fu-tier").length > 1) { r.remove(); }
+            }));
+            $("#fu-tiers").append(r);
+        }
+        $("#fu-add").on("click", function() {
+            if ($("#fu-tiers .fu-tier").length < 6) { fuRow("", ""); }
+        });
+        $("#btn-fair-use").on("click", function() {
+            $.getJSON(fuUrl).done(function(d) {
+                var s = d.settings || {};
+                $("#fu-enabled").prop("checked", !!s.enabled);
+                $("#fu-tiers").empty();
+                $.each(s.tiers || [], function(i, t) { fuRow(t.gb, t.mbit); });
+                $("#fu-stats").text(d.limited_now + " کاربر الان محدود هستند");
+                var w = [];
+                if (d.calc_traffic === false) { w.push("محاسبهٔ ترافیک در تنظیمات خاموش است؛ بدون آن محدودیت کار نمی‌کند."); }
+                if (d.error) { w.push(d.error); }
+                $("#fu-warn").text(w.join(" ")).toggle(w.length > 0);
+                $("#fair-use-modal").modal("show");
+            }).fail(function() { alert("خطا در دریافت تنظیمات"); });
+        });
+        $("#fu-save").on("click", function() {
+            var tiers = [];
+            $("#fu-tiers .fu-tier").each(function() {
+                var g = $(this).find("[data-gb]").val(), m = $(this).find("[data-mbit]").val();
+                if (g !== "" || m !== "") { tiers.push({gb: g, mbit: m}); }
+            });
+            var btn = $(this).prop("disabled", true);
+            $.post(fuUrl, {enabled: $("#fu-enabled").is(":checked") ? 1 : 0, tiers: tiers}).done(function(r) {
+                btn.prop("disabled", false);
+                $("#fair-use-modal").modal("hide");
+                alert($("#fu-enabled").is(":checked") ? "محدودیت سرعت روشن شد؛ تا چند ثانیه اعمال می‌شود." : "محدودیت سرعت خاموش شد؛ تا چند ثانیه برداشته می‌شود.");
+            }).fail(function(xhr) {
+                btn.prop("disabled", false);
+                var m = xhr.responseJSON && xhr.responseJSON.messages ? xhr.responseJSON.messages[0] : "خطا در ذخیره";
+                alert(m);
+            });
+        });
+    });
+</script>
+<?php } ?>
 
 <div class="modal" tabindex="-1" id="renewal-users-modal">
     <div class="modal-dialog">

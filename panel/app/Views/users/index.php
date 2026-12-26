@@ -186,7 +186,7 @@
                 $("#fu-enabled").prop("checked", !!s.enabled);
                 $("#fu-tiers").empty();
                 $.each(s.tiers || [], function(i, t) { fuRow(t.gb, t.mbit); });
-                $("#fu-stats").text(d.limited_now + " کاربر الان محدود هستند");
+                $("#fu-stats").text(d.limited_now + " کاربر محدود هستند (" + d.limited_online + " نفرشان همین الان وصل‌اند)");
                 var w = [];
                 if (d.calc_traffic === false) { w.push("محاسبهٔ ترافیک در تنظیمات خاموش است؛ بدون آن محدودیت کار نمی‌کند."); }
                 if (d.error) { w.push(d.error); }

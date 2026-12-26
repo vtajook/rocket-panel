@@ -464,7 +464,8 @@ class Users extends BaseController
         return $response->withStatus(200)->withJson([
             "status"      => "success",
             "settings"    => \App\Libraries\FairUse::settings(),
-            "limited_now" => isset($st["users"]) ? (int) $st["users"] : 0,
+            "limited_now" => \App\Libraries\FairUse::countLimited(),
+            "limited_online" => isset($st["users"]) ? (int) $st["users"] : 0,
             "checked_at"  => isset($st["ts"]) ? (int) $st["ts"] : 0,
             "error"       => isset($st["error"]) ? (string) $st["error"] : "",
             "calc_traffic" => (int) \App\Models\Settings::getSetting("calc_traffic") !== 0,

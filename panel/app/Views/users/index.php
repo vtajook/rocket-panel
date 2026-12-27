@@ -154,13 +154,14 @@
                 <p class="small text-muted mb-2">
                     وقتی روشن باشد، هر کاربری که مصرفِ <b>همین ماهِ سرویسش</b> از یک پله بگذرد با سرعت همان پله محدود می‌شود؛ هرچه بیشتر مصرف کند سرعت کمتر.
                     ماه از تاریخ شروع سرویس حساب می‌شود و <b>هر ۳۰ روز مصرف از صفر شروع می‌شود</b> (پلن ۲ و ۳ ماهه هم هر ماه ریست می‌شود).
+                    <b>فقط سرویس‌های حجم نامحدود</b> محدود می‌شوند؛ سرویس‌های حجمی هیچ محدودیتی نمی‌گیرند.
                     خاموش = هیچ‌کس محدود نیست. هر دقیقه چند بار بررسی می‌شود.
                 </p>
                 <p class="small mb-2" id="fu-stats"></p>
                 <div class="alert alert-warning py-1 small mb-2" id="fu-warn" style="display:none"></div>
                 <div class="form-check form-switch mb-3">
                     <input class="form-check-input" type="checkbox" id="fu-enabled">
-                    <label class="form-check-label" for="fu-enabled">فعال (برای همهٔ کاربران)</label>
+                    <label class="form-check-label" for="fu-enabled">فعال (برای سرویس‌های نامحدود)</label>
                 </div>
                 <label class="mb-1">پله‌ها: بعد از این حجم (گیگ) ← این سرعت (مگابیت بر ثانیه)</label>
                 <div id="fu-tiers"></div>

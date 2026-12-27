@@ -502,7 +502,7 @@ class Users extends \App\Models\BaseModel
             // speed-limited by the stepped fair-use rule: say so (and the speed) next to the usage
             if ($user["status"] === "active") {
                 try {
-                    $fr = \App\Libraries\FairUse::previewRate($username, (int) $user["start_date"], (float) $user["consumer_traffic"]);
+                    $fr = \App\Libraries\FairUse::previewRate($username, (int) $user["start_date"], (float) $user["consumer_traffic"], (float) ($user["traffic"] ?? 0));
                 } catch (\Throwable $e) {
                     $fr = null;
                 }

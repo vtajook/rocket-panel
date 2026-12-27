@@ -309,6 +309,7 @@ class FairUse
         $out = [];
         $rows = db('users')->leftJoin('traffics', 'traffics.username', '=', 'users.username')
             ->where('users.status', 'active')->where('users.start_date', '>', 0)
+            ->where(function ($q) { $q->whereNull('users.traffic')->orWhere('users.traffic', '<=', 0); })   // only unlimited-volume accounts
             ->select('users.username', 'users.start_date', 'traffics.total')->get();
         foreach ($rows as $r) {
             $used = self::monthUsage($r->username, (int) $r->start_date, (float) $r->total, $now, $months);
@@ -325,8 +326,11 @@ class FairUse
     }
 
     /** read-only: the speed (Mbit/s) an account is limited to right now, or null (used by the users list) */
-    public static function previewRate($username, $anchor, $totalMb)
+    public static function previewRate($username, $anchor, $totalMb, $trafficLimit = 0)
     {
+        if ((float) $trafficLimit > 0) {
+            return null;                       // volume accounts are never speed-limited
+        }
         static $s = null, $months = null;
         if ($s === null) {
             $s      = self::settings();
@@ -360,7 +364,8 @@ class FairUse
                 }
                 $rows = db('users')->leftJoin('traffics', 'traffics.username', '=', 'users.username')
                     ->where('users.node_id', $id)->where('users.status', 'active')->where('users.start_date', '>', 0)
-                    ->select('users.username', 'users.start_date', 'traffics.total')->get();
+                    ->where(function ($q) { $q->whereNull('users.traffic')->orWhere('users.traffic', '<=', 0); })   // only unlimited-volume accounts
+            ->select('users.username', 'users.start_date', 'traffics.total')->get();
                 foreach ($rows as $r) {
                     $used = self::monthUsage($r->username, (int) $r->start_date, (float) $r->total, $now, $months);
                     $rate = self::rateFor($used, $s['tiers']);
@@ -422,7 +427,8 @@ class FairUse
                     ->whereIn('users.username', array_keys($names))
                     ->where('users.status', 'active')
                     ->where('users.start_date', '>', 0)
-                    ->select('users.username', 'users.start_date', 'traffics.total')->get();
+                    ->where(function ($q) { $q->whereNull('users.traffic')->orWhere('users.traffic', '<=', 0); })   // only unlimited-volume accounts
+            ->select('users.username', 'users.start_date', 'traffics.total')->get();
                 foreach ($rows as $r) {
                     $total = (float) $r->total;
                     $used  = self::monthUsage($r->username, (int) $r->start_date, $total, $now, $months);
